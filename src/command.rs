@@ -38,16 +38,18 @@ fn split_word(text: &str) -> (&str, &str) {
 }
 
 fn parse_create(rest: &str) -> Result<Command, Error> {
-    let (table, columns) = split_word(rest);
-    if columns.is_empty() {
+    let (table, rest) = split_word(rest);
+    if rest.is_empty() {
         return Err(Error::Usage(CREATE_USAGE));
+    }
+
+    let mut columns = Vec::new();
+    for word in rest.split_whitespace() {
+        columns.push(parse_column(word)?);
     }
     Ok(Command::Create {
         table: table.to_string(),
-        columns: columns
-            .split_whitespace()
-            .map(parse_column)
-            .collect::<Result<_, _>>()?,
+        columns,
     })
 }
 

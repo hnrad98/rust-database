@@ -53,12 +53,14 @@ impl Table {
 
         let mut row = Vec::with_capacity(fields.len());
         for (column, field) in self.columns.iter().zip(fields) {
-            let value = Value::parse(field, column.data_type).ok_or_else(|| Error::WrongValue {
-                table: self.name.clone(),
-                column: column.name.clone(),
-                data_type: column.data_type,
-                value: field.clone(),
-            })?;
+            let Some(value) = Value::parse(field, column.data_type) else {
+                return Err(Error::WrongValue {
+                    table: self.name.clone(),
+                    column: column.name.clone(),
+                    data_type: column.data_type,
+                    value: field.clone(),
+                });
+            };
             row.push(value);
         }
         self.rows.push(row);
@@ -92,26 +94,27 @@ mod tests {
     }
 
     fn people() -> Table {
-        let columns = vec![column("id", DataType::Int), column("born", DataType::Date)];
+        let columns = vec![column("name", DataType::Text), column("age", DataType::Int)];
         Table::new("people".to_string(), columns).unwrap()
     }
 
     #[test]
     fn keeps_rows_in_order() {
         let mut table = people();
-        table.add_row(&fields(&["2", "1990-05-01"])).unwrap();
-        table.add_row(&fields(&["1", ""])).unwrap();
+        table.add_row(&fields(&["Zoe", "36"])).unwrap();
+        table.add_row(&fields(&["Ada", ""])).unwrap();
 
-        assert_eq!(table.rows()[0][0], Value::Int(2));
-        assert_eq!(table.rows()[1], [Value::Int(1), Value::Null]);
+        assert_eq!(table.rows()[0][1], Value::Int(36));
+        assert_eq!(table.rows()[1][0], Value::Text("Ada".to_string()));
+        assert_eq!(table.rows()[1][1], Value::Null);
     }
 
     #[test]
     fn a_wrong_row_leaves_nothing_behind() {
         let mut table = people();
-        assert!(table.add_row(&fields(&["1", "yesterday"])).is_err());
-        assert!(table.add_row(&fields(&["1"])).is_err());
-        assert!(table.add_row(&fields(&["1", "1990-05-01", "x"])).is_err());
+        assert!(table.add_row(&fields(&["Ada", "old"])).is_err());
+        assert!(table.add_row(&fields(&["Ada"])).is_err());
+        assert!(table.add_row(&fields(&["Ada", "36", "x"])).is_err());
         assert!(table.rows().is_empty());
     }
 

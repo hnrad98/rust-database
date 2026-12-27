@@ -19,13 +19,12 @@ pub enum DataType {
 
 impl DataType {
     pub fn parse(text: &str) -> Result<DataType, Error> {
-        let data_type = match text {
-            "int" => Some(DataType::Int),
-            "date" => Some(DataType::Date),
-            "text" => Some(DataType::Text),
-            _ => parse_decimal_type(text),
-        };
-        data_type.ok_or_else(|| Error::UnknownType(text.to_string()))
+        match text {
+            "int" => Ok(DataType::Int),
+            "date" => Ok(DataType::Date),
+            "text" => Ok(DataType::Text),
+            _ => parse_decimal_type(text).ok_or_else(|| Error::UnknownType(text.to_string())),
+        }
     }
 
     pub fn is_number(self) -> bool {
@@ -39,8 +38,10 @@ fn parse_decimal_type(text: &str) -> Option<DataType> {
     let precision: u8 = precision.trim().parse().ok()?;
     let scale: u8 = scale.trim().parse().ok()?;
 
-    let allowed = (1..=MAX_PRECISION).contains(&precision) && scale <= precision;
-    allowed.then_some(DataType::Decimal { precision, scale })
+    if precision == 0 || precision > MAX_PRECISION || scale > precision {
+        return None;
+    }
+    Some(DataType::Decimal { precision, scale })
 }
 
 impl fmt::Display for DataType {
@@ -70,21 +71,25 @@ impl Value {
         if text.is_empty() {
             return Some(Value::Null);
         }
-        match data_type {
-            DataType::Int => text.parse().ok().map(Value::Int),
+        let value = match data_type {
+            DataType::Int => Value::Int(text.parse().ok()?),
             DataType::Decimal { precision, scale } => {
-                Decimal::parse(text, precision, scale).map(Value::Decimal)
+                Value::Decimal(Decimal::parse(text, precision, scale)?)
             }
-            DataType::Date => parse_date(text).map(Value::Date),
-            DataType::Text => Some(Value::Text(text.to_string())),
-        }
+            DataType::Date => Value::Date(parse_date(text)?),
+            DataType::Text => Value::Text(text.to_string()),
+        };
+        Some(value)
     }
 }
 
 /// Takes 2026-12-01 and nothing else. jiff alone would read 26-12-01 as the year 26.
 fn parse_date(text: &str) -> Option<Date> {
     let date = Date::strptime("%Y-%m-%d", text).ok()?;
-    (date.to_string() == text).then_some(date)
+    if date.to_string() != text {
+        return None;
+    }
+    Some(date)
 }
 
 impl fmt::Display for Value {
@@ -126,8 +131,11 @@ mod tests {
 
     #[test]
     fn empty_field_is_null_for_every_type() {
-        for text in ["int", "date", "text", "decimal(10,2)"] {
-            let data_type = DataType::parse(text).unwrap();
+        let decimal = DataType::Decimal {
+            precision: 10,
+            scale: 2,
+        };
+        for data_type in [DataType::Int, decimal, DataType::Date, DataType::Text] {
             assert_eq!(Value::parse("", data_type), Some(Value::Null));
         }
     }
