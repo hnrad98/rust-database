@@ -1,0 +1,12 @@
+[package]
+name = "rust-database"
+version = "0.1.0"
+edition = "2024"
+description = "A small database"
+
+[dependencies]
+comfy-table = { version = "8.0.1", default-features = false }
+csv = "1.4.0"
+jiff = "1.1.1"
+rustyline = "19.0.0"
+thiserror = "2.0.24"
