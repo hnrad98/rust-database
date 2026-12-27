@@ -22,7 +22,7 @@ pub fn run(database: &mut Database, line: &str) -> Result<String, Error> {
             Ok(format!("Created table {table}"))
         }
         Command::Add { table, fields } => {
-            database.table_mut(&table)?.add_row(&fields)?;
+            database.add_row(&table, &fields)?;
             Ok(format!("Added 1 row to {table}"))
         }
         Command::Show { table } => Ok(show_table(database.table(&table)?)),

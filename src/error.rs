@@ -1,3 +1,6 @@
+use std::io;
+use std::path::PathBuf;
+
 use thiserror::Error;
 
 use crate::value::DataType;
@@ -39,4 +42,28 @@ pub enum Error {
         data_type: DataType,
         value: String,
     },
+
+    #[error("Can't open the folder {}: {reason}", .folder.display())]
+    CantOpen { folder: PathBuf, reason: String },
+
+    #[error("Another program has {} open", .0.display())]
+    InUse(PathBuf),
+
+    #[error("changes.log in this folder wasn't made by this program, so it was left alone")]
+    NotALog,
+
+    #[error("The log is damaged at save {0}. Nothing was changed")]
+    Damaged(u64),
+
+    #[error("An earlier save failed, so nothing more can be saved. Quit and open it again")]
+    SaveFailedBefore,
+
+    #[error("The disk gave an error: {0}")]
+    Disk(String),
+}
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Error {
+        Error::Disk(error.to_string())
+    }
 }

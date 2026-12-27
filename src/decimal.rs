@@ -29,12 +29,17 @@ impl Decimal {
 
         let width = scale as usize;
         let units: i64 = format!("{whole}{fraction:0<width$}").parse().ok()?;
-        if units >= 10_i64.pow(precision as u32) {
+        let units = if negative { -units } else { units };
+        let decimal = Decimal { units, scale };
+        if !decimal.fits(precision, scale) {
             return None;
         }
+        Some(decimal)
+    }
 
-        let units = if negative { -units } else { units };
-        Some(Decimal { units, scale })
+    pub fn fits(self, precision: u8, scale: u8) -> bool {
+        let limit = 10_u64.pow(precision as u32);
+        self.scale == scale && self.units.unsigned_abs() < limit
     }
 }
 

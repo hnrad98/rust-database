@@ -1,7 +1,11 @@
+pub mod bytes;
+pub mod change;
 pub mod command;
 pub mod database;
 pub mod decimal;
+pub mod disk;
 pub mod error;
+pub mod log;
 pub mod shell;
 pub mod table;
 pub mod value;

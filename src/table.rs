@@ -41,30 +41,53 @@ impl Table {
         &self.rows
     }
 
-    /// Adds one row. If any field is wrong, the table stays as it was.
-    pub fn add_row(&mut self, fields: &[String]) -> Result<(), Error> {
-        if fields.len() != self.columns.len() {
-            return Err(Error::WrongCount {
-                table: self.name.clone(),
-                expected: self.columns.len(),
-                found: fields.len(),
-            });
-        }
-
+    /// Turns the fields of one row into values, without adding it yet.
+    pub fn read_row(&self, fields: &[String]) -> Result<Vec<Value>, Error> {
+        self.check_count(fields.len())?;
         let mut row = Vec::with_capacity(fields.len());
         for (column, field) in self.columns.iter().zip(fields) {
             let Some(value) = Value::parse(field, column.data_type) else {
-                return Err(Error::WrongValue {
-                    table: self.name.clone(),
-                    column: column.name.clone(),
-                    data_type: column.data_type,
-                    value: field.clone(),
-                });
+                return Err(self.wrong_value(column, field));
             };
             row.push(value);
         }
-        self.rows.push(row);
+        Ok(row)
+    }
+
+    pub fn check_row(&self, row: &[Value]) -> Result<(), Error> {
+        self.check_count(row.len())?;
+        for (column, value) in self.columns.iter().zip(row) {
+            if !value.fits(column.data_type) {
+                return Err(self.wrong_value(column, &value.to_string()));
+            }
+        }
         Ok(())
+    }
+
+    /// The rows must have passed `check_row`.
+    pub fn push_rows(&mut self, rows: Vec<Vec<Value>>) {
+        self.rows.extend(rows);
+    }
+
+    fn check_count(&self, found: usize) -> Result<(), Error> {
+        let expected = self.columns.len();
+        if found == expected {
+            return Ok(());
+        }
+        Err(Error::WrongCount {
+            table: self.name.clone(),
+            expected,
+            found,
+        })
+    }
+
+    fn wrong_value(&self, column: &Column, value: &str) -> Error {
+        Error::WrongValue {
+            table: self.name.clone(),
+            column: column.name.clone(),
+            data_type: column.data_type,
+            value: value.to_string(),
+        }
     }
 }
 
@@ -99,23 +122,25 @@ mod tests {
     }
 
     #[test]
-    fn keeps_rows_in_order() {
-        let mut table = people();
-        table.add_row(&fields(&["Zoe", "36"])).unwrap();
-        table.add_row(&fields(&["Ada", ""])).unwrap();
-
-        assert_eq!(table.rows()[0][1], Value::Int(36));
-        assert_eq!(table.rows()[1][0], Value::Text("Ada".to_string()));
-        assert_eq!(table.rows()[1][1], Value::Null);
+    fn reads_a_row() {
+        let ada = Value::Text("Ada".to_string());
+        let row = people().read_row(&fields(&["Ada", "36"])).unwrap();
+        assert_eq!(row, [ada.clone(), Value::Int(36)]);
+        let row = people().read_row(&fields(&["Ada", ""])).unwrap();
+        assert_eq!(row, [ada, Value::Null]);
     }
 
     #[test]
-    fn a_wrong_row_leaves_nothing_behind() {
-        let mut table = people();
-        assert!(table.add_row(&fields(&["Ada", "old"])).is_err());
-        assert!(table.add_row(&fields(&["Ada"])).is_err());
-        assert!(table.add_row(&fields(&["Ada", "36", "x"])).is_err());
-        assert!(table.rows().is_empty());
+    fn refuses_a_wrong_row() {
+        let table = people();
+        assert!(table.read_row(&fields(&["Ada", "old"])).is_err());
+        assert!(table.read_row(&fields(&["Ada"])).is_err());
+        assert!(table.read_row(&fields(&["Ada", "36", "x"])).is_err());
+
+        let ada = Value::Text("Ada".to_string());
+        assert!(table.check_row(&[ada.clone(), Value::Int(36)]).is_ok());
+        assert!(table.check_row(&[Value::Int(36), ada.clone()]).is_err());
+        assert!(table.check_row(&[ada]).is_err());
     }
 
     #[test]

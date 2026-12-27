@@ -81,6 +81,19 @@ impl Value {
         };
         Some(value)
     }
+
+    pub fn fits(&self, data_type: DataType) -> bool {
+        match (self, data_type) {
+            (Value::Null, _) => true,
+            (Value::Int(_), DataType::Int) => true,
+            (Value::Decimal(decimal), DataType::Decimal { precision, scale }) => {
+                decimal.fits(precision, scale)
+            }
+            (Value::Date(_), DataType::Date) => true,
+            (Value::Text(_), DataType::Text) => true,
+            _ => false,
+        }
+    }
 }
 
 /// Takes 2026-12-01 and nothing else. jiff alone would read 26-12-01 as the year 26.
@@ -138,6 +151,21 @@ mod tests {
         for data_type in [DataType::Int, decimal, DataType::Date, DataType::Text] {
             assert_eq!(Value::parse("", data_type), Some(Value::Null));
         }
+    }
+
+    #[test]
+    fn a_value_only_fits_its_own_type() {
+        let two_decimals = DataType::Decimal {
+            precision: 4,
+            scale: 2,
+        };
+        let price = |units, scale| Value::Decimal(Decimal { units, scale });
+        assert!(Value::Null.fits(two_decimals));
+        assert!(price(9999, 2).fits(two_decimals));
+        assert!(!price(-10000, 2).fits(two_decimals));
+        assert!(!price(25, 1).fits(two_decimals));
+        assert!(!Value::Int(5).fits(two_decimals));
+        assert!(!Value::Int(5).fits(DataType::Text));
     }
 
     #[test]
