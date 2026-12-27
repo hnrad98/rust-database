@@ -1,0 +1,71 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2))
+
+statement ok
+INSERT INTO sales VALUES (1, 'pear', 2.50), (2, 'apple', 10), (3, 'apple', NULL), (4, 'Plum', 2.5), (5, NULL, 1)
+
+query ?
+SELECT id FROM sales ORDER BY price
+----
+5
+1
+4
+2
+3
+
+# NULL is last in both directions.
+query ?
+SELECT id FROM sales ORDER BY price DESC
+----
+2
+1
+4
+5
+3
+
+# Capitals come before small letters.
+query ??
+SELECT id, item FROM sales ORDER BY item, id DESC
+----
+4 Plum
+3 apple
+2 apple
+1 pear
+5 NULL
+
+query ??
+SELECT id, 0 - price AS cost FROM sales WHERE price > 1 ORDER BY cost
+----
+2 -10.00
+1 -2.50
+4 -2.50
+
+query ??
+SELECT item, id FROM sales ORDER BY 2 DESC LIMIT 2
+----
+NULL 5
+Plum 4
+
+query ?
+SELECT id FROM sales ORDER BY id * -1 LIMIT 1
+----
+5
+
+query ?
+SELECT id FROM sales LIMIT 0
+----
+
+query ?
+SELECT id FROM sales LIMIT 100
+----
+1
+2
+3
+4
+5
+
+statement error The answer has no column number 2
+SELECT id FROM sales ORDER BY 2
+
+statement error The answer has no column number 0
+SELECT id FROM sales ORDER BY 0

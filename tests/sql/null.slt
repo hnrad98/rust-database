@@ -1,0 +1,70 @@
+statement ok
+CREATE TABLE t (id INT, a INT, b INT)
+
+statement ok
+INSERT INTO t VALUES (1, 1, 1), (2, 1, NULL), (3, NULL, 1), (4, NULL, NULL), (5, 2, 1)
+
+# NULL isn't equal to anything, not even to NULL.
+query ?
+SELECT id FROM t WHERE a = b
+----
+1
+
+query ?
+SELECT id FROM t WHERE a = NULL
+----
+
+query ?
+SELECT id FROM t WHERE a <> 1
+----
+5
+
+query ?
+SELECT id FROM t WHERE NOT a = 1
+----
+5
+
+query ?
+SELECT id FROM t WHERE a IS NULL
+----
+3
+4
+
+query ?
+SELECT id FROM t WHERE a IS NOT NULL AND b IS NULL
+----
+2
+
+# True or unknown is true, so row 3 is in.
+query ?
+SELECT id FROM t WHERE a = 1 OR b = 1
+----
+1
+2
+3
+5
+
+# False and unknown is false, and NOT makes that true, so row 2 is out but 5 is in.
+query ?
+SELECT id FROM t WHERE NOT (a = 1 AND b = 1)
+----
+5
+
+query ?
+SELECT id FROM t WHERE a IN (2, NULL)
+----
+5
+
+# 1 isn't in the list as far as we know, but the NULL could be a 1.
+query ?
+SELECT id FROM t WHERE a NOT IN (2, NULL)
+----
+
+query ??
+SELECT id, a + b FROM t
+----
+1 2
+2 NULL
+3 NULL
+4 NULL
+5 3

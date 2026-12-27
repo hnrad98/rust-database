@@ -1,10 +1,29 @@
 use std::collections::BTreeMap;
 
+use sqlparser::ast;
+
 use crate::change::Change;
 use crate::disk::Disk;
 use crate::error::Error;
 use crate::log::Log;
-use crate::table::{Column, Table};
+use crate::select::Output;
+use crate::statement::{self, Statement};
+use crate::table::Table;
+use crate::value::Value;
+
+/// What a statement gives back when it worked.
+#[derive(Debug)]
+pub enum Answer {
+    Created(String),
+    Added {
+        table: String,
+        rows: usize,
+    },
+    Rows {
+        outputs: Vec<Output>,
+        rows: Vec<Vec<Value>>,
+    },
+}
 
 pub struct Database {
     tables: BTreeMap<String, Table>,
@@ -33,19 +52,27 @@ impl Database {
         self.removed
     }
 
-    pub fn create_table(&mut self, name: &str, columns: Vec<Column>) -> Result<(), Error> {
-        self.change(Change::CreateTable {
-            name: name.to_string(),
-            columns,
-        })
-    }
-
-    pub fn add_row(&mut self, table: &str, fields: &[String]) -> Result<(), Error> {
-        let row = self.table(table)?.read_row(fields)?;
-        self.change(Change::AddRows {
-            table: table.to_string(),
-            rows: vec![row],
-        })
+    pub fn run(&mut self, statement: &ast::Statement) -> Result<Answer, Error> {
+        match statement::check(statement, self)? {
+            Statement::Change(change) => {
+                let answer = match &change {
+                    Change::CreateTable { name, .. } => Answer::Created(name.clone()),
+                    Change::AddRows { table, rows } => Answer::Added {
+                        table: table.clone(),
+                        rows: rows.len(),
+                    },
+                };
+                self.change(change)?;
+                Ok(answer)
+            }
+            Statement::Select(select) => {
+                let rows = select.run(self.table(&select.table)?)?;
+                Ok(Answer::Rows {
+                    outputs: select.outputs,
+                    rows,
+                })
+            }
+        }
     }
 
     pub fn table(&self, name: &str) -> Result<&Table, Error> {
@@ -103,7 +130,6 @@ impl Database {
 mod tests {
     use super::*;
     use crate::disk::LogFile;
-    use crate::value::DataType;
     use std::path::Path;
 
     fn open(folder: &Path) -> Database {
@@ -111,47 +137,25 @@ mod tests {
         Database::open(Box::new(file)).unwrap()
     }
 
-    fn one_column() -> Vec<Column> {
-        vec![Column {
-            name: "id".to_string(),
-            data_type: DataType::Int,
-        }]
-    }
-
-    #[test]
-    fn a_second_table_with_the_same_name_is_refused() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut database = open(folder.path());
-        database.create_table("sales", one_column()).unwrap();
-        database.add_row("sales", &["1".to_string()]).unwrap();
-
-        let error = database.create_table("sales", one_column()).unwrap_err();
-        assert_eq!(error, Error::TableExists("sales".to_string()));
-        assert_eq!(database.table("sales").unwrap().rows().len(), 1);
-    }
-
-    #[test]
-    fn a_missing_table_is_an_error() {
-        let folder = tempfile::tempdir().unwrap();
-        let mut database = open(folder.path());
-        let expected = Error::NoTable("sales".to_string());
-        assert_eq!(database.table("sales").unwrap_err(), expected);
-        let error = database.add_row("sales", &["1".to_string()]).unwrap_err();
-        assert_eq!(error, expected);
+    fn run(database: &mut Database, sql: &str) -> Result<Answer, Error> {
+        database.run(&statement::read(sql)?[0])
     }
 
     #[test]
     fn a_refused_change_is_not_saved() {
         let folder = tempfile::tempdir().unwrap();
         let mut database = open(folder.path());
-        database.create_table("sales", one_column()).unwrap();
-        assert!(database.create_table("sales", one_column()).is_err());
-        assert!(database.add_row("sales", &["one".to_string()]).is_err());
-        database.add_row("sales", &["1".to_string()]).unwrap();
+        run(&mut database, "CREATE TABLE sales (id INT)").unwrap();
+        run(&mut database, "INSERT INTO sales VALUES (1)").unwrap();
+
+        let error = run(&mut database, "CREATE TABLE sales (id INT)").unwrap_err();
+        assert_eq!(error, Error::TableExists("sales".to_string()));
+        // The first row is fine, but it's all or nothing.
+        assert!(run(&mut database, "INSERT INTO sales VALUES (2), ('three')").is_err());
         drop(database);
 
         let database = open(folder.path());
-        assert_eq!(database.table("sales").unwrap().rows().len(), 1);
+        assert_eq!(database.table("sales").unwrap().rows(), [[Value::Int(1)]]);
         assert_eq!(database.removed(), 0);
     }
 }

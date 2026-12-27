@@ -1,0 +1,104 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement count 5
+INSERT INTO sales VALUES
+  (1, 'apple', 2.50, '2026-12-01'),
+  (2, 'pear', 10.25, '2026-12-01'),
+  (3, 'apple', 3, DATE '2026-12-02'),
+  (4, NULL, 0.05, NULL),
+  (5, 'plum', NULL, '2026-12-03')
+
+query ????
+SELECT * FROM sales
+----
+1 apple 2.50 2026-12-01
+2 pear 10.25 2026-12-01
+3 apple 3.00 2026-12-02
+4 NULL 0.05 NULL
+5 plum NULL 2026-12-03
+
+# Capitals make no difference in names.
+query ??
+SELECT Price, ID FROM Sales WHERE iD = 2
+----
+10.25 2
+
+query ???
+SELECT id, price * 2, price + 1 - 0.005 FROM sales WHERE id <= 2
+----
+1 5.00 3.495
+2 20.50 11.245
+
+query ?
+SELECT id FROM sales WHERE sold >= '2026-12-02'
+----
+3
+5
+
+query ?
+SELECT id FROM sales WHERE '2026-12-02' > sold AND NOT item = 'pear'
+----
+1
+
+query ?
+SELECT id FROM sales WHERE price BETWEEN 2.5 AND 3
+----
+1
+3
+
+query ?
+SELECT id FROM sales WHERE price NOT BETWEEN 2.5 AND 3
+----
+2
+4
+
+query ?
+SELECT id FROM sales WHERE id IN (1, 2 + 1, 99)
+----
+1
+3
+
+# AND comes before OR.
+query ?
+SELECT id FROM sales WHERE id = 1 OR id = 2 AND item = 'apple'
+----
+1
+
+query ?
+SELECT id FROM sales WHERE (id = 1 OR id = 2) AND item = 'pear'
+----
+2
+
+query ?
+SELECT -id FROM sales WHERE id * -1 < -4
+----
+-5
+
+query ?
+SELECT id FROM sales WHERE id > 100
+----
+
+statement error No column "prise" in table sales
+SELECT prise FROM sales
+
+statement error No table "sale"
+SELECT id FROM sale
+
+statement error Can't compare text with int
+SELECT id FROM sales WHERE item = 5
+
+statement error "tomorrow" isn't a date
+SELECT id FROM sales WHERE sold = 'tomorrow'
+
+statement error Can't calculate with text
+SELECT item + 1 FROM sales
+
+statement error The result of 2 \* 9223372036854775807 is too big
+SELECT id FROM sales WHERE id * 9223372036854775807 > 0
+
+# The left side of AND comes first, so only row 1 is multiplied.
+query ?
+SELECT id FROM sales WHERE id = 1 AND id * 9223372036854775807 > 0
+----
+1

@@ -7,9 +7,10 @@ use std::rc::Rc;
 use rust_database::database::Database;
 use rust_database::disk::Disk;
 use rust_database::error::Error;
-use rust_database::shell;
+use rust_database::statement;
 use rust_database::value::Value;
 
+const CREATE: &str = "CREATE TABLE sales (id INT, item TEXT)";
 const SECTOR: usize = 512;
 
 /// Keeps apart what is written and what is synced. After a power cut, everything that
@@ -107,9 +108,17 @@ fn open(disk: &SharedDisk) -> Result<Database, Error> {
     Database::open(Box::new(disk.clone()))
 }
 
-fn add(database: &mut Database, id: usize, random: &mut fastrand::Rng) -> Result<String, Error> {
+fn run(database: &mut Database, sql: &str) -> Result<(), Error> {
+    database.run(&statement::read(sql)?[0])?;
+    Ok(())
+}
+
+fn add(database: &mut Database, id: usize, random: &mut fastrand::Rng) -> Result<(), Error> {
     let item = "x".repeat(random.usize(0..700));
-    shell::run(database, &format!("add sales {id},{item}"))
+    run(
+        database,
+        &format!("INSERT INTO sales VALUES ({id}, '{item}')"),
+    )
 }
 
 /// Checks that the rows are 0, 1, 2 and so on, so none is missing or doubled.
@@ -136,7 +145,7 @@ fn no_confirmed_row_is_lost_in_10_000_power_cuts() {
             let mut confirmed = rows;
             if let Ok(mut database) = open(&disk) {
                 if !created {
-                    created = shell::run(&mut database, "create sales id:int item:text").is_ok();
+                    created = run(&mut database, CREATE).is_ok();
                 }
                 while created && add(&mut database, confirmed, &mut random).is_ok() {
                     confirmed += 1;
@@ -173,7 +182,7 @@ fn one_wrong_bit_in_older_saves_is_always_reported() {
     for seed in 0..2000 {
         let disk = SharedDisk(Rc::new(RefCell::new(PretendDisk::new(seed))));
         let mut database = open(&disk).unwrap();
-        shell::run(&mut database, "create sales id:int item:text").unwrap();
+        run(&mut database, CREATE).unwrap();
         for id in 0..5 {
             add(&mut database, id, &mut random).unwrap();
         }
@@ -192,7 +201,7 @@ fn after_a_failed_save_nothing_more_is_saved() {
     let mut random = fastrand::Rng::with_seed(3);
     let disk = SharedDisk(Rc::new(RefCell::new(PretendDisk::new(3))));
     let mut database = open(&disk).unwrap();
-    shell::run(&mut database, "create sales id:int item:text").unwrap();
+    run(&mut database, CREATE).unwrap();
     add(&mut database, 0, &mut random).unwrap();
 
     disk.0.borrow_mut().steps_left = 0;

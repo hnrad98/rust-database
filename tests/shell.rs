@@ -18,24 +18,46 @@ fn type_in(folder: &Path, lines: &str) -> Output {
     program.wait_with_output().unwrap()
 }
 
+fn text(bytes: Vec<u8>) -> String {
+    String::from_utf8(bytes).unwrap()
+}
+
+/// The time is different on every run, so it's cut off: "3 rows, 0.1 ms" becomes "3 rows".
+fn without_times(output: Vec<u8>) -> String {
+    let mut lines = String::new();
+    for line in text(output).lines() {
+        let line = match line.split_once(", ") {
+            Some((rows, time)) if time.ends_with(" ms") => rows,
+            _ => line,
+        };
+        lines.push_str(line);
+        lines.push('\n');
+    }
+    lines
+}
+
 #[test]
-fn creates_fills_and_prints_a_table() {
+fn creates_fills_and_asks() {
     let folder = tempfile::tempdir().unwrap();
     let output = type_in(
         folder.path(),
-        r#"create sales id:int item:text price:decimal(10,2) sold:date
-add sales 1,apple,2.5,2026-12-01
-add sales 2,"pear, green",-10.25,
-add sales 13,,1200,2026-12-03
-show sales
+        "\
+create table sales (id int, item text, price decimal(10,2), sold date);
+insert into sales values
+  (1, 'apple', 2.5, '2026-12-01'),
+  (2, 'pear, green', -10.25, null);
+insert into sales (id, sold, price) values (13, '2026-12-03', 1200);
+select * from sales;
+select item, price * 2 as double from sales
+where price > 0
+order by price desc;
 tables
-"#,
+",
     );
 
     let expected = "\
 Created table sales
-Added 1 row to sales
-Added 1 row to sales
+Added 2 rows to sales
 Added 1 row to sales
  id  item           price  sold
 --------------------------------------
@@ -43,12 +65,17 @@ Added 1 row to sales
   2  pear, green   -10.25  NULL
  13  NULL         1200.00  2026-12-03
 3 rows
+ item    double
+----------------
+ NULL   2400.00
+ apple     5.00
+2 rows
  table  rows
 -------------
  sales     3
 1 table
 ";
-    assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    assert_eq!(without_times(output.stdout), expected);
     assert!(output.stderr.is_empty());
     assert!(output.status.success());
 }
@@ -59,13 +86,14 @@ fn a_refused_line_changes_nothing_and_the_next_one_still_runs() {
     let output = type_in(
         folder.path(),
         "\
-create sales id:int price:decimal(10,2)
-create sales id:int
-add sales 1,2.505
-add sales 1
-add sale 1,2.50
-drop sales
-show sales
+create table sales (id int, price decimal(10,2));
+create table sales (id int);
+insert into sales values (1, 2.505);
+insert into sales values (1);
+insert into sale values (1, 2.50);
+selec * from sales;
+select prise from sales;
+select id from sales order by id
 ",
     );
 
@@ -74,14 +102,12 @@ There is already a table \"sales\"
 Column price in table sales takes decimal(10,2), not \"2.505\"
 Wrong number of values for table sales: expected 2, found 1
 No table \"sale\"
-No command \"drop\". Type help to see them all
+Can't read this SQL: expected an SQL statement, found selec at line 1, column 1
+No column \"prise\" in table sales
+The last statement has no ; at the end, so it didn't run
 ";
-    assert_eq!(String::from_utf8(output.stderr).unwrap(), errors);
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .ends_with("0 rows\n")
-    );
+    assert_eq!(text(output.stderr), errors);
+    assert_eq!(text(output.stdout), "Created table sales\n");
     assert!(output.status.success());
 }
 
@@ -94,17 +120,51 @@ fn quit_stops_before_the_next_line() {
 }
 
 #[test]
+fn a_semicolon_inside_quotes_does_not_end_the_statement() {
+    let folder = tempfile::tempdir().unwrap();
+    let output = type_in(
+        folder.path(),
+        "\
+create table notes (line text);
+insert into notes values ('one;
+two');
+select line from notes where line <> ';' -- all of them;
+;
+",
+    );
+    assert_eq!(text(output.stderr), "");
+    let output = without_times(output.stdout);
+    assert!(output.ends_with(" one;\n two\n1 row\n"), "{output}");
+}
+
+#[test]
+fn a_very_long_condition_is_refused_and_does_not_crash() {
+    let folder = tempfile::tempdir().unwrap();
+    let long = vec!["id = 1"; 10_000].join(" and ");
+    let output = type_in(
+        folder.path(),
+        &format!("create table t (id int);\nselect id from t where {long};\ntables\n"),
+    );
+    let errors = text(output.stderr);
+    assert!(
+        errors.starts_with("This SQL is too complicated"),
+        "{errors}"
+    );
+    assert!(text(output.stdout).ends_with("1 table\n"));
+}
+
+#[test]
 fn everything_is_still_there_the_next_time() {
     let folder = tempfile::tempdir().unwrap();
     let shop = folder.path().join("shop");
-    let first = type_in(
-        &shop,
-        "create sales id:int item:text price:decimal(10,2) sold:date\nadd sales 1,,2.50,2026-12-01\nshow sales\n",
-    );
-    let second = type_in(&shop, "show sales\n");
+    let create = "create table sales (id int, item text, price decimal(10,2), sold date);\n";
+    let insert = "insert into sales values (1, null, 2.50, '2026-12-01');\n";
+    let show = "select * from sales;\n";
+    let first = type_in(&shop, &format!("{create}{insert}{show}"));
+    let second = type_in(&shop, show);
 
-    let first = String::from_utf8(first.stdout).unwrap();
-    let second = String::from_utf8(second.stdout).unwrap();
+    let first = without_times(first.stdout);
+    let second = without_times(second.stdout);
     assert!(second.contains("1  NULL   2.50  2026-12-01"), "{second}");
     assert!(first.ends_with(&second));
 }
@@ -114,16 +174,23 @@ fn an_unfinished_save_is_removed_and_reported() {
     let folder = tempfile::tempdir().unwrap();
     type_in(
         folder.path(),
-        "create sales id:int\nadd sales 1\nadd sales 2\n",
+        "\
+create table sales (id int);
+insert into sales values (1);
+insert into sales values (2);
+",
     );
     let log = folder.path().join("changes.log");
     let bytes = fs::read(&log).unwrap();
     fs::write(&log, &bytes[..bytes.len() - 5]).unwrap();
 
-    let output = type_in(folder.path(), "add sales 3\nshow sales\n");
-    let errors = String::from_utf8(output.stderr).unwrap();
+    let output = type_in(
+        folder.path(),
+        "insert into sales values (3);\nselect id from sales;\n",
+    );
+    let errors = text(output.stderr);
     assert!(errors.starts_with("The last save was unfinished, so it was removed"));
-    let output = String::from_utf8(output.stdout).unwrap();
+    let output = without_times(output.stdout);
     assert!(output.ends_with("  1\n  3\n2 rows\n"), "{output}");
 }
 

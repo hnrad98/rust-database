@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use rust_database::database::Database;
 use rust_database::disk::LogFile;
-use rust_database::shell;
+use rust_database::statement;
 use rust_database::value::Value;
 
 const LINES: usize = 40;
@@ -28,7 +28,8 @@ fn kill_while_saving(times: usize) {
     let folder = tempfile::tempdir().unwrap();
     let mut random = fastrand::Rng::with_seed(1);
     let mut database = open(folder.path());
-    shell::run(&mut database, "create sales id:int item:text").unwrap();
+    let create = statement::read("CREATE TABLE sales (id INT, item TEXT)").unwrap();
+    database.run(&create[0]).unwrap();
     drop(database);
 
     let mut rows = 0;
@@ -65,7 +66,7 @@ fn add_until_killed(
     let mut lines = String::new();
     for id in first..first + LINES {
         let item = "x".repeat(random.usize(0..1000));
-        lines.push_str(&format!("add sales {id},{item}\n"));
+        lines.push_str(&format!("INSERT INTO sales VALUES ({id}, '{item}');\n"));
     }
     let mut input = program.stdin.take().unwrap();
     input.write_all(lines.as_bytes()).unwrap();

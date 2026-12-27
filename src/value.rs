@@ -1,9 +1,9 @@
+use std::cmp::Ordering;
 use std::fmt;
 
 use jiff::civil::Date;
 
-use crate::decimal::{Decimal, MAX_PRECISION};
-use crate::error::Error;
+use crate::decimal::Decimal;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DataType {
@@ -18,30 +18,9 @@ pub enum DataType {
 }
 
 impl DataType {
-    pub fn parse(text: &str) -> Result<DataType, Error> {
-        match text {
-            "int" => Ok(DataType::Int),
-            "date" => Ok(DataType::Date),
-            "text" => Ok(DataType::Text),
-            _ => parse_decimal_type(text).ok_or_else(|| Error::UnknownType(text.to_string())),
-        }
-    }
-
     pub fn is_number(self) -> bool {
         matches!(self, DataType::Int | DataType::Decimal { .. })
     }
-}
-
-fn parse_decimal_type(text: &str) -> Option<DataType> {
-    let inside = text.strip_prefix("decimal(")?.strip_suffix(')')?;
-    let (precision, scale) = inside.split_once(',')?;
-    let precision: u8 = precision.trim().parse().ok()?;
-    let scale: u8 = scale.trim().parse().ok()?;
-
-    if precision == 0 || precision > MAX_PRECISION || scale > precision {
-        return None;
-    }
-    Some(DataType::Decimal { precision, scale })
 }
 
 impl fmt::Display for DataType {
@@ -65,21 +44,45 @@ pub enum Value {
 }
 
 impl Value {
-    /// Reads one field. An empty field is NULL.
-    /// Returns `None` if the text doesn't fit the type.
-    pub fn parse(text: &str, data_type: DataType) -> Option<Value> {
-        if text.is_empty() {
-            return Some(Value::Null);
-        }
-        let value = match data_type {
-            DataType::Int => Value::Int(text.parse().ok()?),
-            DataType::Decimal { precision, scale } => {
-                Value::Decimal(Decimal::parse(text, precision, scale)?)
+    /// Turns the value into another type, but only if nothing gets lost on the way.
+    pub fn convert(self, data_type: DataType) -> Option<Value> {
+        let converted = match (self, data_type) {
+            (Value::Text(text), DataType::Date) => Value::Date(parse_date(&text)?),
+            (Value::Int(units), DataType::Decimal { scale, .. }) => {
+                Value::Decimal(Decimal { units, scale: 0 }.with_scale(scale)?)
             }
-            DataType::Date => Value::Date(parse_date(text)?),
-            DataType::Text => Value::Text(text.to_string()),
+            (Value::Decimal(decimal), DataType::Decimal { scale, .. }) => {
+                Value::Decimal(decimal.with_scale(scale)?)
+            }
+            (value, _) => value,
         };
-        Some(value)
+        if converted.fits(data_type) {
+            Some(converted)
+        } else {
+            None
+        }
+    }
+
+    /// Compares the way SQL does. With NULL on either side there is no answer.
+    pub fn compare(&self, other: &Value) -> Option<Ordering> {
+        match (self, other) {
+            (Value::Int(left), Value::Int(right)) => Some(left.cmp(right)),
+            (Value::Date(left), Value::Date(right)) => Some(left.cmp(right)),
+            (Value::Text(left), Value::Text(right)) => Some(left.cmp(right)),
+            _ => Some(self.as_decimal()?.compare(other.as_decimal()?)),
+        }
+    }
+
+    /// Whole numbers and decimals as a decimal, and `None` for everything else.
+    pub fn as_decimal(&self) -> Option<Decimal> {
+        match self {
+            Value::Int(units) => Some(Decimal {
+                units: *units,
+                scale: 0,
+            }),
+            Value::Decimal(decimal) => Some(*decimal),
+            _ => None,
+        }
     }
 
     pub fn fits(&self, data_type: DataType) -> bool {
@@ -122,38 +125,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_types() {
-        for text in ["int", "date", "text", "decimal(10,2)", "decimal(18,18)"] {
-            assert_eq!(DataType::parse(text).unwrap().to_string(), text);
-        }
-    }
-
-    #[test]
-    fn refuses_unknown_types() {
-        for text in [
-            "",
-            "float",
-            "decimal",
-            "decimal(2)",
-            "decimal(19,2)",
-            "decimal(2,3)",
-        ] {
-            assert!(DataType::parse(text).is_err(), "{text}");
-        }
-    }
-
-    #[test]
-    fn empty_field_is_null_for_every_type() {
-        let decimal = DataType::Decimal {
-            precision: 10,
-            scale: 2,
-        };
-        for data_type in [DataType::Int, decimal, DataType::Date, DataType::Text] {
-            assert_eq!(Value::parse("", data_type), Some(Value::Null));
-        }
-    }
-
-    #[test]
     fn a_value_only_fits_its_own_type() {
         let two_decimals = DataType::Decimal {
             precision: 4,
@@ -169,20 +140,44 @@ mod tests {
     }
 
     #[test]
-    fn whole_numbers_stop_at_64_bits() {
-        let largest = i64::MAX.to_string();
+    fn converts_only_without_loss() {
+        let two_decimals = DataType::Decimal {
+            precision: 4,
+            scale: 2,
+        };
+        let price = |units, scale| Value::Decimal(Decimal { units, scale });
+        assert_eq!(Value::Int(3).convert(two_decimals), Some(price(300, 2)));
+        assert_eq!(price(25, 1).convert(two_decimals), Some(price(250, 2)));
+        assert_eq!(price(2500, 3).convert(two_decimals), Some(price(250, 2)));
+        assert_eq!(price(2505, 3).convert(two_decimals), None);
+        assert_eq!(Value::Int(100).convert(two_decimals), None);
+        assert_eq!(Value::Int(3).convert(DataType::Text), None);
+        assert_eq!(Value::Null.convert(two_decimals), Some(Value::Null));
+    }
+
+    #[test]
+    fn numbers_compare_by_size_and_null_never_does() {
+        let half = Value::Decimal(Decimal { units: 5, scale: 1 });
+        let also_half = Value::Decimal(Decimal {
+            units: 500,
+            scale: 3,
+        });
+        assert_eq!(half.compare(&also_half), Some(Ordering::Equal));
+        assert_eq!(half.compare(&Value::Int(1)), Some(Ordering::Less));
         assert_eq!(
-            Value::parse(&largest, DataType::Int),
-            Some(Value::Int(i64::MAX))
+            Value::Int(i64::MAX).compare(&also_half),
+            Some(Ordering::Greater)
         );
-        assert_eq!(Value::parse("9223372036854775808", DataType::Int), None);
-        assert_eq!(Value::parse("1.5", DataType::Int), None);
+        assert_eq!(half.compare(&Value::Null), None);
+        assert_eq!(Value::Null.compare(&Value::Null), None);
     }
 
     #[test]
     fn dates_must_be_real_and_written_in_full() {
-        assert!(Value::parse("2024-02-29", DataType::Date).is_some());
+        let date = |text: &str| Value::Text(text.to_string()).convert(DataType::Date);
+        assert!(date("2024-02-29").is_some());
         let refused = [
+            "",
             "2025-02-29",
             "2026-13-01",
             "01-12-2026",
@@ -191,7 +186,7 @@ mod tests {
             "2026-12-01T10:30:00",
         ];
         for text in refused {
-            assert_eq!(Value::parse(text, DataType::Date), None, "{text}");
+            assert_eq!(date(text), None, "{text}");
         }
     }
 }

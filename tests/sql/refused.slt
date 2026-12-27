@@ -1,0 +1,279 @@
+# SQL that isn't supported must be refused. Leaving a part out would give a wrong answer.
+
+statement ok
+CREATE TABLE sales (id INT, item TEXT)
+
+statement ok
+INSERT INTO sales VALUES (1, 'apple')
+
+statement error Without that part it would be: SELECT item FROM sales$
+SELECT item FROM sales GROUP BY item
+
+statement error Not supported: count\(\*\)
+SELECT count(*) FROM sales
+
+# SELECT
+
+statement error
+SELECT DISTINCT item FROM sales
+
+statement error
+SELECT ALL item FROM sales
+
+statement error
+SELECT item FROM sales GROUP BY item
+
+statement error
+SELECT id FROM sales HAVING id > 1
+
+statement error
+SELECT count(*) FROM sales
+
+statement error
+SELECT upper(item) FROM sales
+
+statement error
+SELECT s.id FROM sales AS s
+
+statement error
+SELECT sales.id FROM sales
+
+statement error
+SELECT id FROM shop.sales
+
+statement error
+SELECT id FROM sales, sales
+
+statement error
+SELECT id FROM sales JOIN sales ON true
+
+statement error
+SELECT id FROM (SELECT id FROM sales)
+
+statement error
+SELECT 1
+
+statement error
+SELECT id FROM sales UNION SELECT id FROM sales
+
+statement error
+WITH t AS (SELECT id FROM sales) SELECT id FROM sales
+
+statement error
+SELECT id FROM sales LIMIT 1 OFFSET 1
+
+statement error
+SELECT id FROM sales OFFSET 1
+
+statement error
+SELECT id FROM sales LIMIT 1 + 1
+
+statement error
+SELECT id FROM sales LIMIT -1
+
+statement error
+SELECT id FROM sales LIMIT 1.5
+
+statement error
+SELECT id FROM sales FETCH FIRST 1 ROW ONLY
+
+statement error
+SELECT id FROM sales FOR UPDATE
+
+statement error
+SELECT id FROM sales ORDER BY id NULLS FIRST
+
+statement error
+SELECT id FROM sales ORDER BY id USING <
+
+statement error
+SELECT id FROM ONLY sales
+
+statement error
+SELECT id FROM sales TABLESAMPLE BERNOULLI (10)
+
+statement error
+SELECT id FROM sales WINDOW w AS (ORDER BY id)
+
+statement error
+SELECT id INTO other FROM sales
+
+statement error
+SELECT sales.* FROM sales
+
+statement error
+SELECT id > 1 FROM sales
+
+statement error
+SELECT id / 2 FROM sales
+
+statement error
+SELECT id % 2 FROM sales
+
+statement error
+SELECT item || 'x' FROM sales
+
+statement error
+SELECT id::TEXT FROM sales
+
+statement error
+SELECT CAST(id AS TEXT) FROM sales
+
+statement error
+SELECT CASE WHEN id = 1 THEN 2 END FROM sales
+
+statement error
+SELECT 1e3 FROM sales
+
+statement error
+SELECT true FROM sales
+
+statement error
+SELECT id FROM sales WHERE true
+
+statement error
+SELECT id FROM sales WHERE id
+
+statement error
+SELECT id FROM sales WHERE item LIKE 'a%'
+
+statement error
+SELECT id FROM sales WHERE id IS DISTINCT FROM 1
+
+statement error
+SELECT id FROM sales WHERE (id = 1) IS TRUE
+
+statement error
+SELECT id FROM sales WHERE id IN (SELECT id FROM sales)
+
+statement error
+SELECT id FROM sales WHERE id = ANY (ARRAY[1])
+
+statement error
+SELECT id FROM sales WHERE EXISTS (SELECT id FROM sales)
+
+# CREATE TABLE
+
+statement error
+CREATE TABLE IF NOT EXISTS other (id INT)
+
+statement error
+CREATE TEMPORARY TABLE other (id INT)
+
+statement error
+CREATE UNLOGGED TABLE other (id INT)
+
+statement error
+CREATE TABLE other (id INT PRIMARY KEY)
+
+statement error
+CREATE TABLE other (id INT NOT NULL)
+
+statement error
+CREATE TABLE other (id INT DEFAULT 1)
+
+statement error
+CREATE TABLE other (id INT, UNIQUE (id))
+
+statement error
+CREATE TABLE other (id INT, CHECK (id > 1))
+
+statement error
+CREATE TABLE other AS SELECT id FROM sales
+
+statement error
+CREATE TABLE other (LIKE sales)
+
+statement error
+CREATE TABLE other (id INT) PARTITION BY RANGE (id)
+
+statement error
+CREATE TABLE other (id INT) INHERITS (sales)
+
+statement error
+CREATE TABLE other (id INT) WITH (fillfactor = 70)
+
+statement error
+CREATE TABLE other (id INT[])
+
+statement error
+CREATE TABLE other ()
+
+statement error
+CREATE TABLE other (price DECIMAL)
+
+statement error
+CREATE TABLE other (price DECIMAL(5))
+
+statement error
+CREATE TABLE shop.other (id INT)
+
+# INSERT
+
+statement error
+INSERT INTO sales SELECT id FROM sales
+
+statement error
+INSERT INTO sales DEFAULT VALUES
+
+statement error
+INSERT INTO sales (id) VALUES (DEFAULT)
+
+statement error
+INSERT INTO sales (id) VALUES (2) ON CONFLICT DO NOTHING
+
+statement error
+INSERT INTO sales (id) VALUES (2) RETURNING id
+
+statement error
+INSERT INTO sales (id) VALUES (2) LIMIT 1
+
+statement error
+INSERT INTO sales AS s (id) VALUES (2)
+
+statement error
+INSERT INTO sales (id) OVERRIDING SYSTEM VALUE VALUES (2)
+
+statement error
+INSERT INTO shop.sales (id) VALUES (2)
+
+# Everything else
+
+statement error
+UPDATE sales SET id = 2
+
+statement error
+DELETE FROM sales
+
+statement error
+DROP TABLE sales
+
+statement error
+ALTER TABLE sales ADD COLUMN size INT
+
+statement error
+TRUNCATE sales
+
+statement error
+CREATE INDEX i ON sales (id)
+
+statement error
+CREATE VIEW v AS SELECT id FROM sales
+
+statement error
+BEGIN
+
+statement error
+COMMIT
+
+statement error
+EXPLAIN SELECT id FROM sales
+
+# None of it did anything.
+query ??
+SELECT * FROM sales
+----
+1 apple
+
+statement ok
+CREATE TABLE other (id INT)

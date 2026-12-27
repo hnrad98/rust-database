@@ -1,70 +1,79 @@
-use comfy_table::{CellAlignment, LineStyle, Table as Grid, TableStyle};
+//! The prompt where SQL is typed.
 
-use crate::command::Command;
-use crate::database::Database;
+use std::time::Instant;
+
+use rustyline::DefaultEditor;
+use rustyline::error::ReadlineError;
+
+use crate::database::{Answer, Database};
 use crate::error::Error;
-use crate::table::Table;
+use crate::{grid, statement};
 
 const HELP: &str = "\
-create  make a table          create sales id:int item:text price:decimal(10,2) sold:date
-add     add one row           add sales 1,apple,2.50,2026-12-01
-show    print a table         show sales
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE);
+INSERT INTO sales VALUES (1, 'apple', 2.50, '2026-12-01');
+SELECT item, price * 2 AS double FROM sales WHERE price > 2 ORDER BY item LIMIT 10;
+
+SQL can take more than one line and ends with a ;
 tables  list the tables
-quit    leave
+quit    leave";
 
-Types are int, decimal(digits,decimals), date and text. An empty field is NULL.";
-
-/// Runs one line and returns what to print.
-pub fn run(database: &mut Database, line: &str) -> Result<String, Error> {
-    match Command::parse(line)? {
-        Command::Create { table, columns } => {
-            database.create_table(&table, columns)?;
-            Ok(format!("Created table {table}"))
+pub fn start(database: &mut Database) -> Result<(), ReadlineError> {
+    let mut editor = DefaultEditor::new()?;
+    let mut text = String::new();
+    loop {
+        let prompt = if text.is_empty() { "> " } else { "  " };
+        match editor.readline(prompt) {
+            Ok(line) => text.push_str(&line),
+            Err(ReadlineError::Interrupted) => {
+                text.clear();
+                continue;
+            }
+            Err(ReadlineError::Eof) => {
+                if !text.is_empty() {
+                    eprintln!("The last statement has no ; at the end, so it didn't run");
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error),
         }
-        Command::Add { table, fields } => {
-            database.add_row(&table, &fields)?;
-            Ok(format!("Added 1 row to {table}"))
+
+        match text.trim().trim_end_matches(';') {
+            "" => {
+                text.clear();
+                continue;
+            }
+            "quit" => return Ok(()),
+            "help" => println!("{HELP}"),
+            "tables" => println!("{}", grid::tables(database)),
+            _ if statement::is_finished(&text) => {
+                if let Err(error) = run(database, &text) {
+                    eprintln!("{error}");
+                }
+            }
+            _ => {
+                text.push('\n');
+                continue;
+            }
         }
-        Command::Show { table } => Ok(show_table(database.table(&table)?)),
-        Command::Tables => Ok(list_tables(database)),
-        Command::Help => Ok(HELP.to_string()),
+        editor.add_history_entry(text.trim())?;
+        text.clear();
     }
 }
 
-fn show_table(table: &Table) -> String {
-    let mut grid = new_grid();
-    grid.set_header(table.columns().iter().map(|column| &column.name));
-    grid.add_rows(table.rows());
-
-    let columns = table.columns().iter().zip(grid.column_iter_mut());
-    for (column, printed) in columns {
-        if column.data_type.is_number() {
-            printed.set_cell_alignment(CellAlignment::Right);
+/// Runs the statements one by one and stops at the first that fails.
+fn run(database: &mut Database, sql: &str) -> Result<(), Error> {
+    for statement in statement::read(sql)? {
+        let start = Instant::now();
+        match database.run(&statement)? {
+            Answer::Created(table) => println!("Created table {table}"),
+            Answer::Added { table, rows } => {
+                println!("Added {} to {table}", grid::count(rows, "row"));
+            }
+            Answer::Rows { outputs, rows } => {
+                println!("{}", grid::answer(&outputs, &rows, start.elapsed()));
+            }
         }
     }
-    format!("{}\n{}", grid.trim_fmt(), count(table.rows().len(), "row"))
-}
-
-fn list_tables(database: &Database) -> String {
-    let mut grid = new_grid();
-    grid.set_header(["table", "rows"]);
-    for (name, table) in database.tables() {
-        grid.add_row([name.clone(), table.rows().len().to_string()]);
-    }
-    if let Some(rows) = grid.column_mut(1) {
-        rows.set_cell_alignment(CellAlignment::Right);
-    }
-    let total = database.tables().count();
-    format!("{}\n{}", grid.trim_fmt(), count(total, "table"))
-}
-
-fn new_grid() -> Grid {
-    let mut grid = Grid::new();
-    grid.load_style(TableStyle::new().header_separator(LineStyle::none().fill('-')));
-    grid
-}
-
-fn count(number: usize, thing: &str) -> String {
-    let ending = if number == 1 { "" } else { "s" };
-    format!("{number} {thing}{ending}")
+    Ok(())
 }

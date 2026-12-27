@@ -7,11 +7,20 @@ use crate::value::DataType;
 
 #[derive(Debug, PartialEq, Error)]
 pub enum Error {
-    #[error("No command {0:?}. Type help to see them all")]
-    UnknownCommand(String),
+    #[error("Can't read this SQL: {0}")]
+    Syntax(String),
 
-    #[error("Write it like this: {0}")]
-    Usage(&'static str),
+    #[error("This SQL is too complicated. Use fewer AND, OR and brackets")]
+    TooDeep,
+
+    #[error("Not supported: {0}")]
+    Unsupported(String),
+
+    #[error("Part of this isn't supported. Without that part it would be: {0}")]
+    PartlyUnsupported(String),
+
+    #[error("Name one table after FROM")]
+    OneTable,
 
     #[error("No type {0:?}. Use int, decimal(10,2), date or text")]
     UnknownType(String),
@@ -22,8 +31,17 @@ pub enum Error {
     #[error("No table {0:?}")]
     NoTable(String),
 
+    #[error("No column {column:?} in table {table}")]
+    NoColumn { column: String, table: String },
+
+    #[error("The answer has no column number {0}")]
+    NoPosition(usize),
+
     #[error("There is already a table {0:?}")]
     TableExists(String),
+
+    #[error("Table {0} needs at least one column")]
+    NoColumns(String),
 
     #[error("Column {0:?} is there twice")]
     ColumnTwice(String),
@@ -42,6 +60,24 @@ pub enum Error {
         data_type: DataType,
         value: String,
     },
+
+    #[error("Can't use the number {0}. Write it with at most 18 digits, like 1250 or 0.05")]
+    WrongNumber(String),
+
+    #[error("{0:?} isn't a date. Write it like 2026-12-01")]
+    NotADate(String),
+
+    #[error("Can't calculate with {0}")]
+    NotANumber(DataType),
+
+    #[error("Can't compare {0} with {1}")]
+    CantCompare(DataType, DataType),
+
+    #[error("The result of {0} is too big")]
+    TooBig(String),
+
+    #[error("The result would have more than 18 decimals")]
+    TooManyDecimals,
 
     #[error("Can't open the folder {}: {reason}", .folder.display())]
     CantOpen { folder: PathBuf, reason: String },

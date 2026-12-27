@@ -1,0 +1,78 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement error There is already a table "sales"
+CREATE TABLE Sales (id INT)
+
+statement error Column "id" is there twice
+CREATE TABLE other (id INT, ID TEXT)
+
+statement error No type "FLOAT"
+CREATE TABLE other (price FLOAT)
+
+statement error No type "DECIMAL\(19,2\)"
+CREATE TABLE other (price DECIMAL(19,2))
+
+statement error No type "DECIMAL\(2,3\)"
+CREATE TABLE other (price DECIMAL(2,3))
+
+statement error No type "VARCHAR\(20\)"
+CREATE TABLE other (item VARCHAR(20))
+
+statement error "first name" can't be a name
+CREATE TABLE other ("first name" TEXT)
+
+statement ok
+CREATE TABLE other (a INTEGER, b BIGINT, c NUMERIC(4,1), d VARCHAR)
+
+statement count 1
+INSERT INTO sales VALUES (1, 'it''s', -2.5, '2024-02-29')
+
+# Columns that aren't named are NULL.
+statement count 2
+INSERT INTO sales (price, "id") VALUES (3, 2), (1.5 * 2, 1 + 2)
+
+query ????
+SELECT * FROM sales
+----
+1 it's -2.50 2024-02-29
+2 NULL 3.00 NULL
+3 NULL 3.00 NULL
+
+statement error Column price in table sales takes decimal\(10,2\), not "2.505"
+INSERT INTO sales (price) VALUES (2.505)
+
+statement error Column sold in table sales takes date, not "2025-02-29"
+INSERT INTO sales (sold) VALUES ('2025-02-29')
+
+statement error Column id in table sales takes int, not "one"
+INSERT INTO sales (id) VALUES ('one')
+
+statement error Column id in table sales takes int, not "1.0"
+INSERT INTO sales (id) VALUES (1.0)
+
+statement error Column item in table sales takes text, not "5"
+INSERT INTO sales (item) VALUES (5)
+
+statement error expected 4, found 2
+INSERT INTO sales VALUES (4, 'plum')
+
+statement error expected 1, found 2
+INSERT INTO sales (id) VALUES (4, 'plum')
+
+statement error No column "prise"
+INSERT INTO sales (prise) VALUES (4)
+
+statement error Column "id" is there twice
+INSERT INTO sales (id, id) VALUES (4, 5)
+
+statement error No column "id"
+INSERT INTO sales (id) VALUES (id + 1)
+
+# None of the rows is added if one is wrong.
+statement error
+INSERT INTO sales (id) VALUES (4), ('five')
+
+query ?
+SELECT id FROM sales WHERE id > 3
+----

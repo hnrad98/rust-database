@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt;
 
 /// The most digits that always fit in an `i64`.
@@ -40,6 +41,52 @@ impl Decimal {
     pub fn fits(self, precision: u8, scale: u8) -> bool {
         let limit = 10_u64.pow(precision as u32);
         self.scale == scale && self.units.unsigned_abs() < limit
+    }
+
+    /// The same number with another scale: 2.5 becomes 2.50.
+    /// Returns `None` if a digit would be lost or the number gets too big.
+    pub fn with_scale(self, scale: u8) -> Option<Decimal> {
+        let units = if scale >= self.scale {
+            let step = 10_i64.pow((scale - self.scale) as u32);
+            self.units.checked_mul(step)?
+        } else {
+            let step = 10_i64.pow((self.scale - scale) as u32);
+            if self.units % step != 0 {
+                return None;
+            }
+            self.units / step
+        };
+        Some(Decimal { units, scale })
+    }
+
+    pub fn checked_add(self, other: Decimal) -> Option<Decimal> {
+        let scale = self.scale.max(other.scale);
+        let left = self.with_scale(scale)?.units;
+        let right = other.with_scale(scale)?.units;
+        let units = left.checked_add(right)?;
+        Some(Decimal { units, scale })
+    }
+
+    pub fn checked_sub(self, other: Decimal) -> Option<Decimal> {
+        let scale = self.scale.max(other.scale);
+        let left = self.with_scale(scale)?.units;
+        let right = other.with_scale(scale)?.units;
+        let units = left.checked_sub(right)?;
+        Some(Decimal { units, scale })
+    }
+
+    /// 1.5 times 0.25 is 15 times 25 = 375 steps, with 1 + 2 = 3 decimals: 0.375.
+    pub fn checked_mul(self, other: Decimal) -> Option<Decimal> {
+        let units = self.units.checked_mul(other.units)?;
+        let scale = self.scale + other.scale;
+        Some(Decimal { units, scale })
+    }
+
+    /// Brings both to the same scale first. `i128` has room for every case.
+    pub fn compare(self, other: Decimal) -> Ordering {
+        let left = self.units as i128 * 10_i128.pow(other.scale as u32);
+        let right = other.units as i128 * 10_i128.pow(self.scale as u32);
+        left.cmp(&right)
     }
 }
 
@@ -107,5 +154,36 @@ mod tests {
         let longest = "9".repeat(MAX_PRECISION as usize);
         let decimal = Decimal::parse(&longest, MAX_PRECISION, 0).unwrap();
         assert_eq!(decimal.to_string(), longest);
+    }
+
+    #[test]
+    fn calculates_exactly() {
+        let read = |text: &str| {
+            let scale = text.split_once('.').map_or(0, |(_, end)| end.len());
+            Decimal::parse(text, MAX_PRECISION, scale as u8).unwrap()
+        };
+        let printed = |result: Option<Decimal>| result.map(|decimal| decimal.to_string());
+
+        assert_eq!(
+            printed(read("0.1").checked_add(read("0.2"))).unwrap(),
+            "0.3"
+        );
+        assert_eq!(
+            printed(read("1").checked_sub(read("0.05"))).unwrap(),
+            "0.95"
+        );
+        assert_eq!(
+            printed(read("-1.5").checked_mul(read("0.25"))).unwrap(),
+            "-0.375"
+        );
+
+        let largest = read(&"9".repeat(18));
+        assert_eq!(largest.checked_mul(largest), None);
+        assert_eq!(largest.checked_add(read("0.01")), None);
+        assert_eq!(read("-10").compare(read("-9.99")), Ordering::Less);
+        assert_eq!(
+            largest.compare(read("0.000000000000000001")),
+            Ordering::Greater
+        );
     }
 }

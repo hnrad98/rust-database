@@ -6,8 +6,6 @@ use clap::Parser;
 use rust_database::database::Database;
 use rust_database::disk::LogFile;
 use rust_database::shell;
-use rustyline::DefaultEditor;
-use rustyline::error::ReadlineError;
 
 /// A small database that keeps its data in one folder.
 #[derive(Parser)]
@@ -38,26 +36,6 @@ fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
         );
     }
 
-    let mut editor = DefaultEditor::new()?;
-    loop {
-        let line = match editor.readline("> ") {
-            Ok(line) => line,
-            Err(ReadlineError::Interrupted) => continue,
-            Err(ReadlineError::Eof) => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        if line == "quit" {
-            return Ok(());
-        }
-
-        editor.add_history_entry(line)?;
-        match shell::run(&mut database, line) {
-            Ok(output) => println!("{output}"),
-            Err(error) => eprintln!("{error}"),
-        }
-    }
+    shell::start(&mut database)?;
+    Ok(())
 }

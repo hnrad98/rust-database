@@ -17,6 +17,9 @@ pub struct Table {
 impl Table {
     pub fn new(name: String, columns: Vec<Column>) -> Result<Table, Error> {
         check_name(&name)?;
+        if columns.is_empty() {
+            return Err(Error::NoColumns(name));
+        }
         for (position, column) in columns.iter().enumerate() {
             check_name(&column.name)?;
             if columns[..position]
@@ -41,24 +44,11 @@ impl Table {
         &self.rows
     }
 
-    /// Turns the fields of one row into values, without adding it yet.
-    pub fn read_row(&self, fields: &[String]) -> Result<Vec<Value>, Error> {
-        self.check_count(fields.len())?;
-        let mut row = Vec::with_capacity(fields.len());
-        for (column, field) in self.columns.iter().zip(fields) {
-            let Some(value) = Value::parse(field, column.data_type) else {
-                return Err(self.wrong_value(column, field));
-            };
-            row.push(value);
-        }
-        Ok(row)
-    }
-
     pub fn check_row(&self, row: &[Value]) -> Result<(), Error> {
         self.check_count(row.len())?;
         for (column, value) in self.columns.iter().zip(row) {
             if !value.fits(column.data_type) {
-                return Err(self.wrong_value(column, &value.to_string()));
+                return Err(self.wrong_value(column, value));
             }
         }
         Ok(())
@@ -81,7 +71,7 @@ impl Table {
         })
     }
 
-    fn wrong_value(&self, column: &Column, value: &str) -> Error {
+    pub fn wrong_value(&self, column: &Column, value: &Value) -> Error {
         Error::WrongValue {
             table: self.name.clone(),
             column: column.name.clone(),
@@ -112,33 +102,17 @@ mod tests {
         }
     }
 
-    fn fields(texts: &[&str]) -> Vec<String> {
-        texts.iter().map(|text| text.to_string()).collect()
-    }
-
     fn people() -> Table {
         let columns = vec![column("name", DataType::Text), column("age", DataType::Int)];
         Table::new("people".to_string(), columns).unwrap()
     }
 
     #[test]
-    fn reads_a_row() {
-        let ada = Value::Text("Ada".to_string());
-        let row = people().read_row(&fields(&["Ada", "36"])).unwrap();
-        assert_eq!(row, [ada.clone(), Value::Int(36)]);
-        let row = people().read_row(&fields(&["Ada", ""])).unwrap();
-        assert_eq!(row, [ada, Value::Null]);
-    }
-
-    #[test]
     fn refuses_a_wrong_row() {
         let table = people();
-        assert!(table.read_row(&fields(&["Ada", "old"])).is_err());
-        assert!(table.read_row(&fields(&["Ada"])).is_err());
-        assert!(table.read_row(&fields(&["Ada", "36", "x"])).is_err());
-
         let ada = Value::Text("Ada".to_string());
         assert!(table.check_row(&[ada.clone(), Value::Int(36)]).is_ok());
+        assert!(table.check_row(&[ada.clone(), Value::Null]).is_ok());
         assert!(table.check_row(&[Value::Int(36), ada.clone()]).is_err());
         assert!(table.check_row(&[ada]).is_err());
     }
