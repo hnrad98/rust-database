@@ -7,10 +7,10 @@ statement ok
 INSERT INTO sales VALUES (1, 'apple')
 
 statement error Without that part it would be: SELECT item FROM sales$
-SELECT item FROM sales GROUP BY item
+SELECT item FROM sales OFFSET 1
 
-statement error Not supported: count\(\*\)
-SELECT count(*) FROM sales
+statement error Not supported: upper\(item\)
+SELECT upper(item) FROM sales
 
 # SELECT
 
@@ -21,13 +21,52 @@ statement error
 SELECT ALL item FROM sales
 
 statement error
-SELECT item FROM sales GROUP BY item
-
-statement error
 SELECT id FROM sales HAVING id > 1
 
 statement error
-SELECT count(*) FROM sales
+SELECT item FROM sales GROUP BY item HAVING count(*) > 1
+
+statement error
+SELECT item FROM sales GROUP BY ALL
+
+statement error
+SELECT item FROM sales GROUP BY ROLLUP (item)
+
+statement error
+SELECT item FROM sales GROUP BY (item), GROUPING SETS ((item))
+
+statement error
+SELECT count(DISTINCT item) FROM sales
+
+statement error
+SELECT count(ALL item) FROM sales
+
+statement error
+SELECT count(*) FILTER (WHERE id > 1) FROM sales
+
+statement error
+SELECT count(*) OVER () FROM sales
+
+statement error
+SELECT count() FROM sales
+
+statement error
+SELECT count(id, item) FROM sales
+
+statement error
+SELECT sum(*) FROM sales
+
+statement error
+SELECT count(sales.*) FROM sales
+
+statement error
+SELECT min(item ORDER BY id) FROM sales
+
+statement error
+SELECT shop.count(id) FROM sales
+
+statement error
+SELECT coalesce(id) FROM sales
 
 statement error
 SELECT upper(item) FROM sales

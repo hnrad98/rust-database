@@ -59,29 +59,6 @@ impl Decimal {
         Some(Decimal { units, scale })
     }
 
-    pub fn checked_add(self, other: Decimal) -> Option<Decimal> {
-        let scale = self.scale.max(other.scale);
-        let left = self.with_scale(scale)?.units;
-        let right = other.with_scale(scale)?.units;
-        let units = left.checked_add(right)?;
-        Some(Decimal { units, scale })
-    }
-
-    pub fn checked_sub(self, other: Decimal) -> Option<Decimal> {
-        let scale = self.scale.max(other.scale);
-        let left = self.with_scale(scale)?.units;
-        let right = other.with_scale(scale)?.units;
-        let units = left.checked_sub(right)?;
-        Some(Decimal { units, scale })
-    }
-
-    /// 1.5 times 0.25 is 15 times 25 = 375 steps, with 1 + 2 = 3 decimals: 0.375.
-    pub fn checked_mul(self, other: Decimal) -> Option<Decimal> {
-        let units = self.units.checked_mul(other.units)?;
-        let scale = self.scale + other.scale;
-        Some(Decimal { units, scale })
-    }
-
     /// Brings both to the same scale first. `i128` has room for every case.
     pub fn compare(self, other: Decimal) -> Ordering {
         let left = self.units as i128 * 10_i128.pow(other.scale as u32);
@@ -157,32 +134,13 @@ mod tests {
     }
 
     #[test]
-    fn calculates_exactly() {
-        let read = |text: &str| {
-            let scale = text.split_once('.').map_or(0, |(_, end)| end.len());
-            Decimal::parse(text, MAX_PRECISION, scale as u8).unwrap()
-        };
-        let printed = |result: Option<Decimal>| result.map(|decimal| decimal.to_string());
-
+    fn compares_numbers_with_different_scales() {
+        let read = |text: &str, scale| Decimal::parse(text, MAX_PRECISION, scale).unwrap();
+        let largest = read(&"9".repeat(18), 0);
+        assert_eq!(read("-10", 0).compare(read("-9.99", 2)), Ordering::Less);
+        assert_eq!(read("2.5", 1).compare(read("2.50", 2)), Ordering::Equal);
         assert_eq!(
-            printed(read("0.1").checked_add(read("0.2"))).unwrap(),
-            "0.3"
-        );
-        assert_eq!(
-            printed(read("1").checked_sub(read("0.05"))).unwrap(),
-            "0.95"
-        );
-        assert_eq!(
-            printed(read("-1.5").checked_mul(read("0.25"))).unwrap(),
-            "-0.375"
-        );
-
-        let largest = read(&"9".repeat(18));
-        assert_eq!(largest.checked_mul(largest), None);
-        assert_eq!(largest.checked_add(read("0.01")), None);
-        assert_eq!(read("-10").compare(read("-9.99")), Ordering::Less);
-        assert_eq!(
-            largest.compare(read("0.000000000000000001")),
+            largest.compare(read("0.000000000000000001", 18)),
             Ordering::Greater
         );
     }

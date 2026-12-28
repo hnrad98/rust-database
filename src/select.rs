@@ -1,9 +1,12 @@
 use std::cmp::Ordering;
-use std::mem;
 
+use crate::batch::Batch;
+use crate::condition::Condition;
 use crate::disk::Folder;
 use crate::error::Error;
-use crate::expression::{Condition, Expression};
+use crate::expression::Expression;
+use crate::group::{Grouping, Groups};
+use crate::series::Series;
 use crate::table::{Column, Table};
 use crate::value::Value;
 
@@ -13,6 +16,8 @@ pub struct Select {
     pub table: String,
     pub outputs: Vec<Output>,
     pub condition: Option<Condition>,
+    /// With this, the outputs and the order are about groups and not about rows.
+    pub grouping: Option<Grouping>,
     pub order: Vec<Order>,
     pub limit: Option<usize>,
 }
@@ -41,47 +46,72 @@ pub struct Order {
     pub descending: bool,
 }
 
-/// A row that belongs in the answer.
+/// The answer so far.
+#[derive(Default)]
 struct Found {
-    /// The values it's sorted by.
-    key: Vec<Value>,
-    values: Vec<Value>,
+    parts: Vec<Part>,
+    /// Which part each row is in, and where.
+    rows: Vec<(usize, usize)>,
+}
+
+/// The rows that one batch gave.
+struct Part {
+    /// What the rows are sorted by.
+    keys: Vec<Series>,
+    outputs: Vec<Series>,
 }
 
 impl Select {
     pub fn run(&self, table: &Table, folder: &dyn Folder) -> Result<Vec<Vec<Value>>, Error> {
         let needed = self.needed_columns(table);
-        // One row that we fill again and again. Columns that aren't needed stay NULL.
-        let mut row = vec![Value::Null; table.columns().len()];
-        let mut found = Vec::new();
+        let mut groups = self.grouping.as_ref().map(Groups::new);
+        let mut found = Found::default();
         for (file, block) in table.blocks() {
             if self.has_enough(&found) {
                 break;
             }
-            let mut columns = file.read_block(folder, block, table.columns(), &needed)?;
-            for position in 0..block.rows {
-                for (number, values) in &mut columns {
-                    row[*number] = mem::replace(&mut values[position], Value::Null);
-                }
-                self.look_at(&row, &mut found)?;
+            if let Some(condition) = &self.condition
+                && !condition.is_possible(block)
+            {
+                continue;
             }
+            let batch = file.read_block(folder, block, table.columns(), &needed)?;
+            self.look_at(&batch, &mut groups, &mut found)?;
         }
-        for row in table.recent_rows() {
-            self.look_at(row, &mut found)?;
+        if !self.has_enough(&found) {
+            let recent = Batch::from_rows(table.recent_rows(), table.columns(), &needed);
+            self.look_at(&recent, &mut groups, &mut found)?;
+        }
+        if let Some(groups) = groups {
+            let batch = groups.finish()?;
+            self.add_to_answer(&batch, (0..batch.rows).collect(), &mut found)?;
         }
 
-        found.sort_by(|left, right| self.compare_keys(&left.key, &right.key));
-        found.truncate(self.limit.unwrap_or(usize::MAX));
-        Ok(found.into_iter().map(|found| found.values).collect())
+        let Found { parts, mut rows } = found;
+        rows.sort_unstable_by(|left, right| {
+            let (left_keys, right_keys) = (&parts[left.0].keys, &parts[right.0].keys);
+            let order = self.compare_keys(left_keys, left.1, right_keys, right.1);
+            order.then(left.cmp(right))
+        });
+        rows.truncate(self.limit.unwrap_or(usize::MAX));
+        let values = |(part, row): (usize, usize)| {
+            let outputs = parts[part].outputs.iter();
+            outputs.map(|series| series.value(row)).collect()
+        };
+        Ok(rows.into_iter().map(values).collect())
     }
 
     fn needed_columns(&self, table: &Table) -> Vec<bool> {
         let mut needed = vec![false; table.columns().len()];
-        for output in &self.outputs {
-            output.expression.mark_columns(&mut needed);
-        }
-        for order in &self.order {
-            order.expression.mark_columns(&mut needed);
+        if let Some(grouping) = &self.grouping {
+            grouping.mark_columns(&mut needed);
+        } else {
+            for output in &self.outputs {
+                output.expression.mark_columns(&mut needed);
+            }
+            for order in &self.order {
+                order.expression.mark_columns(&mut needed);
+            }
         }
         if let Some(condition) = &self.condition {
             condition.mark_columns(&mut needed);
@@ -90,44 +120,78 @@ impl Select {
     }
 
     /// With ORDER BY, the row that goes first may be the last one we read.
-    fn has_enough(&self, found: &[Found]) -> bool {
-        self.order.is_empty() && self.limit.is_some_and(|limit| found.len() >= limit)
+    fn has_enough(&self, found: &Found) -> bool {
+        self.order.is_empty() && self.limit.is_some_and(|limit| found.rows.len() >= limit)
     }
 
-    /// Adds the row to `found` if it belongs in the answer.
-    fn look_at(&self, row: &[Value], found: &mut Vec<Found>) -> Result<(), Error> {
-        if self.has_enough(found) || !self.wants(row)? {
-            return Ok(());
+    /// Gives the rows that belong in the answer to their groups, or straight to the answer.
+    fn look_at(
+        &self,
+        batch: &Batch,
+        groups: &mut Option<Groups>,
+        found: &mut Found,
+    ) -> Result<(), Error> {
+        let mut rows: Vec<usize> = (0..batch.rows).collect();
+        if let Some(condition) = &self.condition {
+            rows = condition.filter(batch, &rows)?;
         }
-        let mut key = Vec::new();
+        match groups {
+            Some(groups) => groups.add(batch, &rows),
+            None => self.add_to_answer(batch, rows, found),
+        }
+    }
+
+    fn add_to_answer(
+        &self,
+        batch: &Batch,
+        mut rows: Vec<usize>,
+        found: &mut Found,
+    ) -> Result<(), Error> {
+        let mut keys = Vec::new();
         for order in &self.order {
-            key.push(order.expression.value(row)?);
+            keys.push(order.expression.series(batch, &rows)?);
         }
-        let mut values = Vec::new();
+        if let Some(limit) = self.limit
+            && limit < rows.len()
+        {
+            // Rows that aren't among the first of this batch can't be in the answer.
+            let mut first: Vec<usize> = (0..rows.len()).collect();
+            first.select_nth_unstable_by(limit, |left, right| {
+                let order = self.compare_keys(&keys, *left, &keys, *right);
+                order.then(left.cmp(right))
+            });
+            first.truncate(limit);
+            first.sort_unstable();
+            keys = keys.iter().map(|series| series.pick(&first)).collect();
+            rows = first.iter().map(|row| rows[*row]).collect();
+        }
+
+        let mut outputs = Vec::new();
         for output in &self.outputs {
-            values.push(output.expression.value(row)?);
+            outputs.push(output.expression.series(batch, &rows)?);
         }
-        found.push(Found { key, values });
+        let part = found.parts.len();
+        found.rows.extend((0..rows.len()).map(|row| (part, row)));
+        found.parts.push(Part { keys, outputs });
         Ok(())
     }
 
-    /// A row counts only if the condition is true. Unknown isn't enough.
-    fn wants(&self, row: &[Value]) -> Result<bool, Error> {
-        match &self.condition {
-            Some(condition) => Ok(condition.check(row)? == Some(true)),
-            None => Ok(true),
-        }
-    }
-
-    fn compare_keys(&self, left: &[Value], right: &[Value]) -> Ordering {
+    /// Which of two rows goes first.
+    fn compare_keys(
+        &self,
+        left: &[Series],
+        left_row: usize,
+        right: &[Series],
+        right_row: usize,
+    ) -> Ordering {
         for ((left, right), order) in left.iter().zip(right).zip(&self.order) {
-            let result = match (left, right) {
-                (Value::Null, Value::Null) => Ordering::Equal,
+            let result = match (left.is_null(left_row), right.is_null(right_row)) {
+                (true, true) => Ordering::Equal,
                 // NULL goes last, in both directions.
-                (Value::Null, _) => Ordering::Greater,
-                (_, Value::Null) => Ordering::Less,
-                _ => {
-                    let result = left.compare(right).unwrap_or(Ordering::Equal);
+                (true, false) => Ordering::Greater,
+                (false, true) => Ordering::Less,
+                (false, false) => {
+                    let result = left.order(left_row, right, right_row);
                     if order.descending {
                         result.reverse()
                     } else {

@@ -232,6 +232,31 @@ fn a_question_only_reads_its_own_columns() {
     assert!(run(&mut database, "SELECT item FROM sales WHERE 2 * id > 0").is_err());
     assert!(run(&mut database, "SELECT item FROM sales WHERE NOT id IS NULL").is_err());
     assert!(run(&mut database, "SELECT item FROM sales ORDER BY id").is_err());
+    assert!(run(&mut database, "SELECT max(item) FROM sales GROUP BY item").is_ok());
+    assert!(run(&mut database, "SELECT max(id) FROM sales").is_err());
+    assert!(run(&mut database, "SELECT count(*) FROM sales GROUP BY id").is_err());
+}
+
+#[test]
+fn a_question_skips_blocks_without_a_match() {
+    let disk = filled(4);
+    // Damages the first block, with the ids 0 to 3.
+    disk.flip_bit("1.columns", 0);
+    let mut database = open(&disk).unwrap();
+    for condition in ["id > 3", "3 < id", "id = 5", "id > 9 OR id BETWEEN 4 AND 6"] {
+        let sql = format!("SELECT count(*) FROM sales WHERE {condition}");
+        assert!(run(&mut database, &sql).is_ok(), "{condition}");
+    }
+    for condition in [
+        "id >= 3",
+        "4 > id",
+        "id <> 5",
+        "id > 9 OR id = 3",
+        "NOT id > 3",
+    ] {
+        let sql = format!("SELECT count(*) FROM sales WHERE {condition}");
+        assert!(run(&mut database, &sql).is_err(), "{condition}");
+    }
 }
 
 #[test]

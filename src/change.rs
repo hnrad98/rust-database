@@ -181,6 +181,8 @@ fn write_file(bytes: &mut Vec<u8>, file: &ColumnFile) {
             bytes.extend(piece.position.to_le_bytes());
             write_count(bytes, piece.length);
             bytes.extend(piece.checksum.to_le_bytes());
+            write_value(bytes, &piece.smallest);
+            write_value(bytes, &piece.largest);
         }
     }
 }
@@ -196,6 +198,8 @@ fn read_file(reader: &mut Reader) -> Option<ColumnFile> {
                 position: reader.u64()?,
                 length: reader.count()?,
                 checksum: reader.u32()?,
+                smallest: read_value(reader)?,
+                largest: read_value(reader)?,
             });
         }
         blocks.push(Block { rows, pieces });
@@ -249,6 +253,8 @@ mod tests {
                             position: 0,
                             length: 12,
                             checksum: 34,
+                            smallest: Value::Int(-5),
+                            largest: Value::Null,
                         }],
                     }],
                 },

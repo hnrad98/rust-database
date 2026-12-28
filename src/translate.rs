@@ -2,10 +2,12 @@
 
 use sqlparser::ast::{self, BinaryOperator, Expr, Ident, InTarget, UnaryOperator};
 
+use crate::condition::{Comparison, Condition};
 use crate::decimal::{Decimal, MAX_PRECISION};
 use crate::error::Error;
-use crate::expression::{Comparison, Condition, Expression, Operator};
+use crate::expression::{Expression, Operator};
 use crate::table::Column;
+use crate::total::{Function, Total};
 use crate::value::{DataType, Value};
 
 /// Deeper than this and the program could run out of stack, which can't be caught.
@@ -16,6 +18,7 @@ const MAX_DEPTH: usize = 100;
 pub struct Scope<'a> {
     table: &'a str,
     columns: &'a [Column],
+    totals_allowed: bool,
     depth: usize,
 }
 
@@ -24,7 +27,15 @@ impl<'a> Scope<'a> {
         Scope {
             table,
             columns,
+            totals_allowed: false,
             depth: 0,
+        }
+    }
+
+    pub fn with_totals(self) -> Scope<'a> {
+        Scope {
+            totals_allowed: true,
+            ..self
         }
     }
 
@@ -82,6 +93,7 @@ pub fn expression(expr: &Expr, scope: Scope) -> Result<Typed, Error> {
                 expression(right, scope)?,
             )
         }
+        Expr::Function(function) => total(function, scope),
         _ => Err(unsupported(expr)),
     }
 }
@@ -93,12 +105,9 @@ pub fn condition(expr: &Expr, scope: Scope) -> Result<Condition, Error> {
         Expr::UnaryOp {
             op: UnaryOperator::Not,
             expr,
-        } => Ok(not(condition(expr, scope)?)),
+        } => Ok(condition(expr, scope)?.opposite()),
         Expr::IsNull(inside) => Ok(Condition::IsNull(expression(inside, scope)?.expression)),
-        Expr::IsNotNull(inside) => {
-            let is_null = Condition::IsNull(expression(inside, scope)?.expression);
-            Ok(not(is_null))
-        }
+        Expr::IsNotNull(inside) => Ok(Condition::IsNotNull(expression(inside, scope)?.expression)),
         Expr::BinaryOp { left, op, right } => {
             let comparison = match op {
                 BinaryOperator::And => {
@@ -136,7 +145,11 @@ pub fn condition(expr: &Expr, scope: Scope) -> Result<Condition, Error> {
                 compare(value.clone(), Comparison::GreaterOrEqual, low)?,
                 compare(value, Comparison::LessOrEqual, high)?,
             ]);
-            Ok(if *negated { not(between) } else { between })
+            Ok(if *negated {
+                between.opposite()
+            } else {
+                between
+            })
         }
         Expr::In {
             expr,
@@ -151,7 +164,7 @@ pub fn condition(expr: &Expr, scope: Scope) -> Result<Condition, Error> {
                 equals.push(compare(value.clone(), Comparison::Equal, item)?);
             }
             let found = Condition::Or(equals);
-            Ok(if *negated { not(found) } else { found })
+            Ok(if *negated { found.opposite() } else { found })
         }
         _ => Err(unsupported(expr)),
     }
@@ -168,6 +181,51 @@ fn column(name: &str, scope: Scope) -> Result<Typed, Error> {
     Ok(Typed {
         expression: Expression::Column(position),
         data_type: Some(scope.columns[position].data_type),
+    })
+}
+
+fn total(written: &ast::Function, scope: Scope) -> Result<Typed, Error> {
+    let text = written.to_string();
+    let unsupported = || Error::Unsupported(text.clone());
+    let name = written.name.to_string();
+    let function = Function::named(&name.to_lowercase()).ok_or_else(unsupported)?;
+    let ast::FunctionArguments::List(arguments) = &written.args else {
+        return Err(unsupported());
+    };
+    let [ast::FunctionArg::Unnamed(argument)] = arguments.args.as_slice() else {
+        return Err(unsupported());
+    };
+    // There may be more to it, such as count(DISTINCT item).
+    if text != format!("{name}({argument})") {
+        return Err(unsupported());
+    }
+    if !scope.totals_allowed {
+        return Err(Error::MisplacedTotal(text));
+    }
+
+    let inside = match argument {
+        ast::FunctionArgExpr::Expr(expr) => {
+            let scope = Scope {
+                totals_allowed: false,
+                ..scope
+            };
+            expression(expr, scope)?
+        }
+        // count(*) counts rows, so it gets something that's never NULL.
+        ast::FunctionArgExpr::Wildcard if function == Function::Count => {
+            typed(Value::Int(1), DataType::Int)
+        }
+        _ => return Err(unsupported()),
+    };
+    let data_type = inside.data_type.unwrap_or(DataType::Int);
+    Ok(Typed {
+        data_type: Some(function.result(data_type)?),
+        expression: Expression::Total(Box::new(Total {
+            text,
+            function,
+            expression: inside.expression,
+            data_type,
+        })),
     })
 }
 
@@ -251,6 +309,14 @@ fn compare(left: Typed, comparison: Comparison, right: Typed) -> Result<Conditio
             return Err(Error::CantCompare(left, right));
         }
     }
+    // A constant goes on the right, so 5 < id becomes id > 5.
+    if let Expression::Constant(_) = left.expression {
+        return Ok(Condition::Compare {
+            left: right.expression,
+            comparison: comparison.mirrored(),
+            right: left.expression,
+        });
+    }
     Ok(Condition::Compare {
         left: left.expression,
         comparison,
@@ -279,10 +345,6 @@ fn decimal_type(scale: u8) -> DataType {
         precision: MAX_PRECISION,
         scale,
     }
-}
-
-fn not(condition: Condition) -> Condition {
-    Condition::Not(Box::new(condition))
 }
 
 fn unsupported(expr: &Expr) -> Error {

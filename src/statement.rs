@@ -1,6 +1,6 @@
 //! Reads SQL and turns each statement into something the database can do.
 
-use sqlparser::ast::{self, Expr, SetExpr, TableFactor};
+use sqlparser::ast::{self, Expr, SetExpr};
 use sqlparser::dialect::PostgreSqlDialect;
 use sqlparser::parser::{Parser, ParserError};
 use sqlparser::tokenizer::{Token, Tokenizer};
@@ -9,9 +9,9 @@ use crate::change::Change;
 use crate::database::Database;
 use crate::decimal::MAX_PRECISION;
 use crate::error::Error;
-use crate::expression::Expression;
 use crate::load::Load;
-use crate::select::{Order, Output, Select};
+use crate::question;
+use crate::select::Select;
 use crate::table::{Column, Table};
 use crate::translate::{self, Scope};
 use crate::value::{DataType, Value};
@@ -55,14 +55,14 @@ pub fn check(statement: &ast::Statement, database: &Database) -> Result<Statemen
         ast::Statement::CreateTable(create) => Ok(Statement::Change(create_table(create)?)),
         ast::Statement::Insert(insert) => Ok(Statement::Change(add_rows(insert, database)?)),
         ast::Statement::Copy { .. } => Ok(Statement::Load(load(statement)?)),
-        ast::Statement::Query(query) => Ok(Statement::Select(select(query, database)?)),
+        ast::Statement::Query(query) => Ok(Statement::Select(question::select(query, database)?)),
         _ => Err(Error::Unsupported(statement.to_string())),
     }
 }
 
 /// `understood` is the statement again, written with only the parts we handle.
 /// If the whole is longer, we would be ignoring something.
-fn check_nothing_is_left(whole: String, understood: String) -> Result<(), Error> {
+pub fn check_nothing_is_left(whole: String, understood: String) -> Result<(), Error> {
     if whole == understood {
         Ok(())
     } else {
@@ -187,7 +187,7 @@ fn read_row(
     let scope = Scope::new(table_name, &[]);
     let mut row = vec![Value::Null; table.columns().len()];
     for (expr, position) in written.iter().zip(positions) {
-        let value = translate::expression(expr, scope)?.expression.value(&[])?;
+        let value = translate::expression(expr, scope)?.expression.value()?;
         let column = &table.columns()[*position];
         let Some(converted) = value.clone().convert(column.data_type) else {
             return Err(table.wrong_value(column, &value.to_string()));
@@ -234,151 +234,15 @@ fn load(statement: &ast::Statement) -> Result<Load, Error> {
     })
 }
 
-fn select(query: &ast::Query, database: &Database) -> Result<Select, Error> {
-    let SetExpr::Select(body) = &*query.body else {
-        return Err(Error::Unsupported(query.body.to_string()));
-    };
-    let [from] = body.from.as_slice() else {
-        return Err(Error::OneTable);
-    };
-    let TableFactor::Table { name, .. } = &from.relation else {
-        return Err(Error::OneTable);
-    };
-    let mut understood = format!("SELECT {} FROM {name}", list(&body.projection));
-
-    let table_name = plain_name(name)?;
-    let columns = database.table(&table_name)?.columns();
-    let scope = Scope::new(&table_name, columns);
-    let outputs = outputs(&body.projection, columns, scope)?;
-
-    let mut condition = None;
-    if let Some(expr) = &body.selection {
-        understood += &format!(" WHERE {expr}");
-        condition = Some(translate::condition(expr, scope)?);
-    }
-
-    let mut order = Vec::new();
-    if let Some(order_by) = &query.order_by {
-        let written;
-        (order, written) = read_order(order_by, &outputs, scope)?;
-        understood += &format!(" ORDER BY {written}");
-    }
-
-    let mut limit = None;
-    if let Some(ast::LimitClause::LimitOffset {
-        limit: Some(expr), ..
-    }) = &query.limit_clause
-    {
-        let Some(rows) = whole_number(expr) else {
-            return Err(Error::Unsupported(format!("LIMIT {expr}")));
-        };
-        understood += &format!(" LIMIT {expr}");
-        limit = Some(rows);
-    }
-
-    check_nothing_is_left(query.to_string(), understood)?;
-    Ok(Select {
-        table: table_name,
-        outputs,
-        condition,
-        order,
-        limit,
-    })
-}
-
-fn outputs(
-    projection: &[ast::SelectItem],
-    columns: &[Column],
-    scope: Scope,
-) -> Result<Vec<Output>, Error> {
-    let mut outputs = Vec::new();
-    for item in projection {
-        let (expr, name) = match item {
-            ast::SelectItem::UnnamedExpr(expr) => match expr {
-                Expr::Identifier(ident) => (expr, translate::name(ident)),
-                _ => (expr, expr.to_string()),
-            },
-            ast::SelectItem::ExprWithAlias { expr, alias } => (expr, translate::name(alias)),
-            ast::SelectItem::Wildcard(_) if item.to_string() == "*" => {
-                for (position, column) in columns.iter().enumerate() {
-                    outputs.push(Output::column(position, column));
-                }
-                continue;
-            }
-            _ => return Err(Error::Unsupported(item.to_string())),
-        };
-        let typed = translate::expression(expr, scope)?;
-        outputs.push(Output {
-            name,
-            expression: typed.expression,
-            is_number: typed.data_type.is_some_and(DataType::is_number),
-        });
-    }
-    Ok(outputs)
-}
-
-/// Returns the order, and the same thing as text with only the parts we handle.
-fn read_order(
-    order_by: &ast::OrderBy,
-    outputs: &[Output],
-    scope: Scope,
-) -> Result<(Vec<Order>, String), Error> {
-    let ast::OrderByKind::Expressions(items) = &order_by.kind else {
-        return Err(Error::Unsupported(order_by.to_string()));
-    };
-    let mut order = Vec::new();
-    let mut written = Vec::new();
-    for item in items {
-        let direction = match &item.options.sort {
-            None => "",
-            Some(ast::OrderBySort::Asc) => " ASC",
-            Some(ast::OrderBySort::Desc) => " DESC",
-            Some(ast::OrderBySort::Using(_)) => return Err(Error::Unsupported(item.to_string())),
-        };
-        order.push(Order {
-            expression: order_expression(&item.expr, outputs, scope)?,
-            descending: direction == " DESC",
-        });
-        written.push(format!("{}{direction}", item.expr));
-    }
-    Ok((order, written.join(", ")))
-}
-
-/// `ORDER BY` takes a column of the answer, by name or by position, or any expression.
-fn order_expression(expr: &Expr, outputs: &[Output], scope: Scope) -> Result<Expression, Error> {
-    if let Some(position) = whole_number(expr) {
-        let output = position.checked_sub(1).and_then(|index| outputs.get(index));
-        let output = output.ok_or(Error::NoPosition(position))?;
-        return Ok(output.expression.clone());
-    }
-    if let Expr::Identifier(ident) = expr {
-        let name = translate::name(ident);
-        if let Some(output) = outputs.iter().find(|output| output.name == name) {
-            return Ok(output.expression.clone());
-        }
-    }
-    Ok(translate::expression(expr, scope)?.expression)
-}
-
-fn whole_number(expr: &Expr) -> Option<usize> {
-    let Expr::Value(value) = expr else {
-        return None;
-    };
-    let ast::Value::Number(digits, false) = &value.value else {
-        return None;
-    };
-    digits.parse().ok()
-}
-
 /// Only plain names. `shop.sales` is refused.
-fn plain_name(name: &ast::ObjectName) -> Result<String, Error> {
+pub fn plain_name(name: &ast::ObjectName) -> Result<String, Error> {
     match name.0.as_slice() {
         [ast::ObjectNamePart::Identifier(ident)] => Ok(translate::name(ident)),
         _ => Err(Error::BadName(name.to_string())),
     }
 }
 
-fn list<T: ToString>(items: &[T]) -> String {
+pub fn list<T: ToString>(items: &[T]) -> String {
     let items: Vec<String> = items.iter().map(T::to_string).collect();
     items.join(", ")
 }

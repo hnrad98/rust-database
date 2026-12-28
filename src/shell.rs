@@ -14,6 +14,7 @@ CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE);
 INSERT INTO sales VALUES (1, 'apple', 2.50, '2026-12-01');
 COPY sales FROM 'sales.csv' (HEADER);
 SELECT item, price * 2 AS double FROM sales WHERE price > 2 ORDER BY item LIMIT 10;
+SELECT item, count(*), sum(price) FROM sales GROUP BY item;
 
 SQL can take more than one line and ends with a ;
 tables  list the tables

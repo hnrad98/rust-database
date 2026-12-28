@@ -1,0 +1,239 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+# Totals about no rows at all: only the count knows something.
+query ??????
+SELECT count(*), count(price), sum(price), avg(price), min(item), max(sold) FROM sales
+----
+0 0 NULL NULL NULL NULL
+
+query ??
+SELECT item, count(*) FROM sales GROUP BY item
+----
+
+statement count 6
+INSERT INTO sales VALUES
+  (1, 'apple', 2.50, '2026-12-01'),
+  (2, 'pear', 10.25, '2026-12-01'),
+  (3, 'apple', 3, '2026-12-02'),
+  (4, NULL, -0.05, NULL),
+  (5, 'plum', NULL, '2026-12-03'),
+  (6, NULL, 1, '2026-12-01')
+
+query ??????
+SELECT count(*), count(price), sum(price), avg(price), min(item), max(sold) FROM sales
+----
+6 5 16.70 3.340000 apple 2026-12-03
+
+query ????
+SELECT min(price), max(price), min(sold), max(item) FROM sales
+----
+-0.05 10.25 2026-12-01 plum
+
+# An average has four more decimals than the numbers that go in.
+query ??
+SELECT sum(id), avg(id - 2) FROM sales WHERE id < 6
+----
+15 1.0000
+
+query ?
+SELECT avg(id) FROM sales WHERE id IN (1, 2, 5)
+----
+2.6667
+
+query ?
+SELECT avg(-id) FROM sales WHERE id IN (1, 2, 5)
+----
+-2.6667
+
+# Rows with NULL form a group of their own. Groups come in the order they were found.
+query ????
+SELECT item, count(*), sum(price), max(id) FROM sales GROUP BY item
+----
+apple 2 5.50 3
+pear 1 10.25 2
+NULL 2 0.95 6
+plum 1 NULL 5
+
+query ??
+SELECT item, count(*) AS rows FROM sales GROUP BY item ORDER BY rows DESC, item
+----
+apple 2
+NULL 2
+pear 1
+plum 1
+
+query ?
+SELECT item FROM sales GROUP BY item ORDER BY sum(price) DESC LIMIT 2
+----
+pear
+apple
+
+query ???
+SELECT sold, item, count(*) FROM sales GROUP BY sold, item ORDER BY 1, 2
+----
+2026-12-01 apple 1
+2026-12-01 pear 1
+2026-12-01 NULL 1
+2026-12-02 apple 1
+2026-12-03 plum 1
+NULL NULL 1
+
+query ??
+SELECT 1, count(*) FROM sales WHERE id > 100
+----
+1 0
+
+query ?
+SELECT count(*) FROM sales LIMIT 0
+----
+
+query ??
+SELECT price * 2, count(*) FROM sales WHERE id < 3 GROUP BY 1
+----
+5.00 1
+20.50 1
+
+query ???
+SELECT price * 2 + 1, SUM(id) + sum(id), max(id) - min(id) FROM sales WHERE id < 4 GROUP BY price * 2 ORDER BY 1
+----
+6.00 2 0
+7.00 6 0
+21.50 4 0
+
+query ?
+SELECT sum(price * id) FROM sales WHERE item IS NOT NULL
+----
+32.00
+
+query ??
+SELECT sum(NULL), count(NULL) FROM sales
+----
+NULL 0
+
+statement error Column item must be in GROUP BY, or inside a total such as count\(item\)
+SELECT item, count(*) FROM sales
+
+statement error Column id must be in GROUP BY
+SELECT * FROM sales GROUP BY item
+
+statement error Column price must be in GROUP BY
+SELECT item FROM sales GROUP BY item ORDER BY price
+
+statement error count\(\*\) can't go here. Totals only work after SELECT and in ORDER BY
+SELECT id FROM sales WHERE count(*) > 1
+
+statement error max\(id\) can't go here
+SELECT sum(max(id)) FROM sales
+
+statement error count\(\*\) can't go here
+SELECT count(*) FROM sales GROUP BY 1
+
+statement error sum\(id\) can't go here
+SELECT item FROM sales GROUP BY sum(id)
+
+statement error Can't calculate with text
+SELECT sum(item) FROM sales
+
+statement error Can't calculate with date
+SELECT avg(sold) FROM sales
+
+statement error The answer has no column number 2
+SELECT item FROM sales GROUP BY 2
+
+# The numbers may be large on the way, as long as the result fits.
+statement ok
+CREATE TABLE large (id INT)
+
+statement ok
+INSERT INTO large VALUES (9223372036854775807), (9223372036854775807), (-9223372036854775807)
+
+query ?
+SELECT sum(id) FROM large
+----
+9223372036854775807
+
+statement error The result of sum\(id\) is too big
+SELECT sum(id) FROM large WHERE id > 0
+
+# What's under a NULL doesn't matter, even if it would be too big.
+statement ok
+CREATE TABLE pairs (a INT, b INT)
+
+statement ok
+INSERT INTO pairs VALUES (9223372036854775807, NULL), (2, 3), (NULL, 9223372036854775807)
+
+query ?
+SELECT a * b FROM pairs
+----
+NULL
+6
+NULL
+
+query ????
+SELECT sum(a * b), min(a * b), max(a * b), count(a * b) FROM pairs
+----
+6 6 6 1
+
+# The same again with rows from files. Each file has its own numbers for the items.
+statement ok
+CREATE TABLE stock (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement ok
+COPY stock FROM 'tests/data/no_header.csv'
+
+statement ok
+INSERT INTO stock VALUES (7, 'pear', 1, NULL), (8, 'fig', 2, '2026-12-02'), (9, NULL, NULL, NULL)
+
+statement ok
+COPY stock FROM 'tests/data/fruit.csv'
+
+query ??????
+SELECT item, count(*), sum(price), min(sold), max(sold), min(id) FROM stock GROUP BY item ORDER BY item
+----
+apple 2 3.50 2026-11-30 2026-12-01 1
+fig 2 6.00 2026-12-02 2026-12-05 4
+pear 3 5.50 2026-12-02 2026-12-02 2
+NULL 1 NULL NULL NULL 9
+
+query ??
+SELECT min(item), max(item) FROM stock
+----
+apple pear
+
+query ??
+SELECT item, sold FROM stock WHERE sold > '2026-12-01' ORDER BY item DESC, sold
+----
+pear 2026-12-02
+fig 2026-12-02
+fig 2026-12-05
+
+# Rows that are equal stay in the order they were found, also with a LIMIT.
+query ??
+SELECT item, id FROM stock WHERE item <> 'apple' ORDER BY item LIMIT 4
+----
+fig 4
+fig 8
+pear 2
+pear 5
+
+query ??
+SELECT item, id FROM sales WHERE item IS NOT NULL ORDER BY item LIMIT 2
+----
+apple 1
+apple 3
+
+query ?
+SELECT id FROM sales LIMIT 3
+----
+1
+2
+3
+
+query ?
+SELECT id FROM stock LIMIT 4
+----
+1
+2
+3
+4

@@ -21,6 +21,14 @@ impl DataType {
     pub fn is_number(self) -> bool {
         matches!(self, DataType::Int | DataType::Decimal { .. })
     }
+
+    /// The number of decimals, which is 0 for everything that has none.
+    pub fn scale(self) -> u8 {
+        match self {
+            DataType::Decimal { scale, .. } => scale,
+            _ => 0,
+        }
+    }
 }
 
 impl fmt::Display for DataType {

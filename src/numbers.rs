@@ -32,19 +32,32 @@ fn width(distance: u64) -> usize {
 pub fn read_numbers(reader: &mut Reader, count: usize) -> Option<Vec<i64>> {
     let smallest = reader.i64()?;
     let width = reader.u8()? as usize;
-    if width == 0 {
-        return Some(vec![smallest; count]);
-    }
-    if width > 8 {
-        return None;
-    }
-
-    let mut numbers = Vec::with_capacity(count);
-    for packed in reader.take(count.checked_mul(width)?)?.chunks_exact(width) {
-        let mut distance = [0; 8];
-        distance[..width].copy_from_slice(packed);
-        numbers.push(smallest.wrapping_add_unsigned(u64::from_le_bytes(distance)));
-    }
+    let bytes = reader.take(count.checked_mul(width)?)?;
+    let number = |distance: u64| smallest.wrapping_add_unsigned(distance);
+    // One loop for each width is much faster than one loop that handles them all.
+    let numbers = match width {
+        0 => vec![smallest; count],
+        1 => bytes.iter().map(|byte| number((*byte).into())).collect(),
+        2 => {
+            let pairs = bytes.as_chunks().0.iter();
+            pairs
+                .map(|pair| number(u16::from_le_bytes(*pair).into()))
+                .collect()
+        }
+        4 => {
+            let fours = bytes.as_chunks().0.iter();
+            fours
+                .map(|four| number(u32::from_le_bytes(*four).into()))
+                .collect()
+        }
+        8 => {
+            let eights = bytes.as_chunks().0.iter();
+            eights
+                .map(|eight| number(u64::from_le_bytes(*eight)))
+                .collect()
+        }
+        _ => return None,
+    };
     Some(numbers)
 }
 

@@ -19,7 +19,7 @@ const NAME: &str = "changes.log";
 /// The next log, until it's finished and takes the place of the old one.
 pub const NEW_NAME: &str = "changes.new";
 
-const HEADER: &[u8] = b"changes1";
+const HEADER: &[u8] = b"changes2";
 const MARK: &[u8] = b"SAVE";
 
 pub struct Log {

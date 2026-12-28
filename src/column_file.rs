@@ -4,9 +4,11 @@
 
 use std::io::ErrorKind;
 
+use crate::batch::Batch;
 use crate::disk::Folder;
 use crate::error::Error;
 use crate::pack::{pack, unpack};
+use crate::series::Series;
 use crate::table::Column;
 use crate::value::Value;
 
@@ -41,6 +43,10 @@ pub struct Piece {
     pub position: u64,
     pub length: usize,
     pub checksum: u32,
+    /// The smallest and the largest value, to see if it's worth reading this. NULL if
+    /// there is none, and always for text, because a text can be very long.
+    pub smallest: Value,
+    pub largest: Value,
 }
 
 impl ColumnFile {
@@ -64,13 +70,17 @@ impl ColumnFile {
 
             let mut pieces = Vec::new();
             for (number, column) in columns.iter().enumerate() {
-                let values: Vec<&Value> = next.iter().map(|row| &row[number]).collect();
-                let bytes = pack(&values, column.data_type);
+                let values = next.iter().map(|row| &row[number]);
+                let series = Series::from_values(values, column.data_type);
+                let (smallest, largest) = series.range();
+                let bytes = pack(&series);
                 file.append(&bytes)?;
                 pieces.push(Piece {
                     position,
                     length: bytes.len(),
                     checksum: crc32fast::hash(&bytes),
+                    smallest,
+                    largest,
                 });
                 position += bytes.len() as u64;
             }
@@ -91,18 +101,19 @@ impl ColumnFile {
         self.blocks.iter().map(|block| block.rows).sum()
     }
 
-    /// Reads the needed columns of one block. Each comes with its position in the table.
+    /// Reads the needed columns of one block.
     pub fn read_block(
         &self,
         folder: &dyn Folder,
         block: &Block,
         columns: &[Column],
         needed: &[bool],
-    ) -> Result<Vec<(usize, Vec<Value>)>, Error> {
+    ) -> Result<Batch, Error> {
         let file = folder.open(&self.name)?;
         let mut found = Vec::new();
         for (number, column) in columns.iter().enumerate() {
             if !needed[number] {
+                found.push(None);
                 continue;
             }
             let piece = &block.pieces[number];
@@ -117,10 +128,13 @@ impl ColumnFile {
             if crc32fast::hash(&bytes) != piece.checksum {
                 return Err(damaged());
             }
-            let values = unpack(&bytes, column.data_type, block.rows).ok_or_else(damaged)?;
-            found.push((number, values));
+            let series = unpack(&bytes, column.data_type, block.rows).ok_or_else(damaged)?;
+            found.push(Some(series));
         }
-        Ok(found)
+        Ok(Batch {
+            rows: block.rows,
+            columns: found,
+        })
     }
 }
 
@@ -146,7 +160,8 @@ mod tests {
         assert_eq!(sizes, [4, 4, 2]);
 
         let last = file.read_block(&folder, &file.blocks[2], &columns, &[false, true]);
-        let expected = vec![(1, vec![Value::Int(800), Value::Int(900)])];
-        assert_eq!(last, Ok(expected));
+        let last = last.unwrap();
+        assert_eq!(last.columns[0], None);
+        assert_eq!(last.column(1).numbers, [800, 900]);
     }
 }

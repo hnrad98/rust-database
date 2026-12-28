@@ -70,6 +70,12 @@ pub enum Error {
     #[error("Can't calculate with {0}")]
     NotANumber(DataType),
 
+    #[error("{0} can't go here. Totals only work after SELECT and in ORDER BY")]
+    MisplacedTotal(String),
+
+    #[error("Column {0} must be in GROUP BY, or inside a total such as count({0})")]
+    NotGrouped(String),
+
     #[error("Can't compare {0} with {1}")]
     CantCompare(DataType, DataType),
 
@@ -102,7 +108,9 @@ pub enum Error {
     #[error("Another program has {} open", .0.display())]
     InUse(PathBuf),
 
-    #[error("changes.log in this folder wasn't made by this program, so it was left alone")]
+    #[error(
+        "changes.log in this folder wasn't made by this version of the program, so it was left alone"
+    )]
     NotALog,
 
     #[error("The log is damaged at save {0}. Nothing was changed")]
