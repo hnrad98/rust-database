@@ -137,6 +137,12 @@ impl Select {
         let results: Vec<_> = sources
             .par_iter()
             .map(|source| {
+                if let Source::Block(_, block) = source
+                    && self.condition.is_none()
+                    && let Some(groups) = SourceGroups::from_log(grouping, block)
+                {
+                    return Ok(groups);
+                }
                 let batch = read(source)?;
                 SourceGroups::new(grouping, &batch, &self.wanted_rows(&batch)?)
             })

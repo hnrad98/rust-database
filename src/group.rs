@@ -9,6 +9,7 @@ use foldhash::fast::FixedState;
 use rayon::prelude::*;
 
 use crate::batch::Batch;
+use crate::column_file::Block;
 use crate::error::Error;
 use crate::expression::Expression;
 use crate::series::Series;
@@ -100,6 +101,21 @@ pub struct SourceGroups {
 }
 
 impl SourceGroups {
+    /// Without GROUP BY, all rows of a block are one group. If the log knows every total of
+    /// it, there's no need to read the block.
+    pub fn from_log(grouping: &Grouping, block: &Block) -> Option<SourceGroups> {
+        if !grouping.keys.is_empty() {
+            return None;
+        }
+        let totals = grouping.totals.iter();
+        let running: Option<Vec<Running>> = totals.map(|total| total.from_log(block)).collect();
+        Some(SourceGroups {
+            keys: Vec::new(),
+            running: running?,
+            shares: share_out(&[], 1),
+        })
+    }
+
     pub fn new(grouping: &Grouping, batch: &Batch, rows: &[usize]) -> Result<SourceGroups, Error> {
         let mut groups = vec![0; rows.len()];
         // Without GROUP BY there is always one group, even if there are no rows.

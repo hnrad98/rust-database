@@ -70,3 +70,22 @@ SELECT id * 2 FROM sales LIMIT 5
 
 statement error The result of 9000000000000000000 \* 2 is too big
 SELECT id * 2 FROM sales LIMIT 9
+
+# The only price in this file is missing.
+statement count 1
+COPY sales FROM 'tests/data/thursday.csv' (HEADER)
+
+query ?????
+SELECT count(*), min(id), max(id), min(price), max(price) FROM sales
+----
+12 1 9000000000000000000 0.10 4.00
+
+query ?
+SELECT count(NULL) FROM sales
+----
+0
+
+query ??
+SELECT count(*), max(price) FROM sales WHERE id = 12
+----
+1 NULL

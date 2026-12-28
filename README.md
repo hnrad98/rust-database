@@ -29,7 +29,7 @@ You need [Rust](https://rustup.rs). Then:
 cargo install --git https://github.com/hnrad98/rust-database
 ```
 
-It's tested on macOS with an Apple processor.
+It's tested on macOS with an Apple processor, and on Linux.
 
 ## Try it
 
@@ -76,15 +76,15 @@ Milliseconds for 6,001,215 rows, next to DuckDB 2.0.1 on the same laptop (Apple 
 
 | Question | This | DuckDB |
 |---|---:|---:|
-| Eight totals in 4 groups (Q1) | 63 | 19 |
-| One sum over 2% of the rows (Q6) | 24 | 5.2 |
-| The 10 most expensive rows | 18 | 2.8 |
-| The 10 largest of 1.5 million orders | 53 | 23 |
-| The 10 most common comments | 443 | 164 |
-| Smallest and largest date and price | 11 | 0.4 |
-| Counting all rows | 4.5 | 0.2 |
+| Eight totals in 4 groups (Q1) | 84 | 27 |
+| One sum over 2% of the rows (Q6) | 20 | 4.5 |
+| The 10 most expensive rows | 21 | 2.4 |
+| The 10 largest of 1.5 million orders | 73 | 21 |
+| The 10 most common comments | 388 | 102 |
+| Smallest and largest date and price | 0.3 | 2.5 |
+| Counting all rows | 0.1 | 0.2 |
 
-DuckDB is faster at all of these. For the last two it doesn't have to read the table at all. The rows and the first two questions are derived from TPC-H, but these aren't TPC-H results.
+DuckDB is faster at the first five, by three to nine times. The last two don't read the table at all, because the log knows how many rows each block has, and its smallest and largest values. Don't compare those two too closely: DuckDB is asked from Python, and at a tenth of a millisecond that counts. The rows and the first two questions are derived from TPC-H, but these aren't TPC-H results.
 
 `uv run bench/compare.py data/shop data/lineitem.csv` repeats this on your own computer. It also checks that both databases give the same answers.
 

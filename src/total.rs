@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 
+use crate::column_file::Block;
 use crate::decimal::MAX_PRECISION;
 use crate::error::Error;
 use crate::expression::Expression;
 use crate::series::Series;
 use crate::texts::Numbering;
-use crate::value::DataType;
+use crate::value::{DataType, Value};
 
 /// An average gets this many decimals more than the numbers that go in.
 const EXTRA_DECIMALS: u8 = 4;
@@ -200,6 +201,27 @@ impl Running {
 }
 
 impl Total {
+    /// The total of a whole block, if the log knows it already.
+    pub fn from_log(&self, block: &Block) -> Option<Running> {
+        match (self.function, &self.expression) {
+            (Function::Count, Expression::Constant(value)) if *value != Value::Null => {
+                Some(Running::Count(vec![block.rows as i64]))
+            }
+            (Function::Smallest | Function::Largest, Expression::Column(position))
+                if self.data_type != DataType::Text =>
+            {
+                let piece = &block.pieces[*position];
+                let best = match self.function {
+                    Function::Smallest => &piece.smallest,
+                    _ => &piece.largest,
+                };
+                let series = Series::from_values([best].into_iter(), self.data_type);
+                Some(Running::Best(vec![series.number(0)]))
+            }
+            _ => None,
+        }
+    }
+
     fn is_better<T: Ord + ?Sized>(&self, new: &T, best: &T) -> bool {
         match self.function {
             Function::Smallest => new < best,

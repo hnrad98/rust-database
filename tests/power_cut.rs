@@ -233,7 +233,7 @@ fn a_question_only_reads_its_own_columns() {
     assert!(run(&mut database, "SELECT item FROM sales WHERE NOT id IS NULL").is_err());
     assert!(run(&mut database, "SELECT item FROM sales ORDER BY id").is_err());
     assert!(run(&mut database, "SELECT max(item) FROM sales GROUP BY item").is_ok());
-    assert!(run(&mut database, "SELECT max(id) FROM sales").is_err());
+    assert!(run(&mut database, "SELECT max(id + 1) FROM sales").is_err());
     assert!(run(&mut database, "SELECT count(*) FROM sales GROUP BY id").is_err());
 }
 
@@ -256,6 +256,32 @@ fn a_question_skips_blocks_without_a_match() {
     ] {
         let sql = format!("SELECT count(*) FROM sales WHERE {condition}");
         assert!(run(&mut database, &sql).is_err(), "{condition}");
+    }
+}
+
+#[test]
+fn what_the_log_knows_is_not_read_from_the_file() {
+    let disk = filled(4);
+    for position in 0..disk.length("1.columns") {
+        disk.flip_bit("1.columns", position);
+    }
+    let mut database = open(&disk).unwrap();
+    let known = "count(*), min(id), max(id), max(id) - min(id)";
+    let answer = run(&mut database, &format!("SELECT {known} FROM sales")).unwrap();
+    let Answer::Rows { rows, .. } = answer else {
+        panic!("not an answer with rows")
+    };
+    assert_eq!(rows, [[7, 0, 6, 6].map(Value::Int)]);
+
+    for sql in [
+        "SELECT count(id) FROM sales",
+        "SELECT max(item) FROM sales",
+        "SELECT max(-id) FROM sales",
+        "SELECT count(*), sum(id) FROM sales",
+        "SELECT count(*) FROM sales WHERE id >= 0",
+        "SELECT max(id) FROM sales GROUP BY item",
+    ] {
+        assert!(run(&mut database, sql).is_err(), "{sql}");
     }
 }
 
