@@ -2,7 +2,7 @@
 //! numbers: which values are NULL (1 or 0), and the values themselves. For text those
 //! numbers point into a list of the different texts, which comes last.
 
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::bytes::{Reader, write_count};
 use crate::numbers::{read_numbers, write_numbers};
@@ -51,7 +51,7 @@ pub fn unpack(bytes: &[u8], data_type: DataType, count: usize) -> Option<Series>
         data_type,
         numbers,
         nulls: has_nulls.then(|| nulls.iter().map(|null| *null == 1).collect()),
-        texts: Rc::new(texts),
+        texts: Arc::new(texts),
     })
 }
 

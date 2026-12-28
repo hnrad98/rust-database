@@ -1,0 +1,72 @@
+# Every file has its own blocks, and the cores share those out. The answers must look as if
+# the rows had been read one after the other.
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2))
+
+statement count 3
+COPY sales FROM 'tests/data/monday.csv' (HEADER)
+
+statement count 3
+COPY sales FROM 'tests/data/tuesday.csv' (HEADER)
+
+statement count 3
+COPY sales FROM 'tests/data/wednesday.csv' (HEADER)
+
+statement count 2
+INSERT INTO sales VALUES (10, 'banana', 1.20), (11, 'pear', 0.10)
+
+query ?
+SELECT id FROM sales WHERE price < 3
+----
+1
+3
+4
+5
+7
+9000000000000000000
+10
+11
+
+# The groups come in the order in which they were found. Every total gets its share from
+# every file.
+query ???????
+SELECT item, count(*), count(price), sum(price), avg(price), min(price), max(price) FROM sales GROUP BY item
+----
+pear 3 3 5.35 1.783333 0.10 2.75
+apple 3 2 5.90 2.950000 2.90 3.00
+NULL 2 2 5.00 2.500000 1.00 4.00
+zucchini 1 1 0.80 0.800000 0.80 0.80
+plum 1 1 2.50 2.500000 2.50 2.50
+banana 1 1 1.20 1.200000 1.20 1.20
+
+query ????
+SELECT count(*), sum(price), min(item), max(item) FROM sales
+----
+11 20.75 apple zucchini
+
+# Equal rows stay in the order in which they were found.
+query ??
+SELECT price, id FROM sales WHERE item <> 'apple' ORDER BY price DESC LIMIT 3
+----
+2.75 5
+2.50 1
+2.50 9000000000000000000
+
+query ??
+SELECT item, count(*) FROM sales GROUP BY item ORDER BY count(*) LIMIT 2
+----
+zucchini 1
+plum 1
+
+# The row that is too big comes after the last one we need.
+query ?
+SELECT id * 2 FROM sales LIMIT 5
+----
+2
+4
+6
+8
+10
+
+statement error The result of 9000000000000000000 \* 2 is too big
+SELECT id * 2 FROM sales LIMIT 9

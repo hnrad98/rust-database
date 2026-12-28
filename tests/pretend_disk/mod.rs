@@ -1,9 +1,8 @@
 //! A disk in memory that forgets, the way a real one does when the power goes out.
 
-use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use rust_database::disk::{DiskFile, Folder};
 
@@ -11,7 +10,7 @@ const SECTOR: usize = 512;
 
 /// The database owns one of these, and the test keeps another to the same disk.
 #[derive(Clone)]
-pub struct PretendDisk(Rc<RefCell<State>>);
+pub struct PretendDisk(Arc<Mutex<State>>);
 
 struct State {
     /// The files have a number, because their names can change.
@@ -45,7 +44,7 @@ enum NameChange {
 
 impl PretendDisk {
     pub fn new(seed: u64) -> PretendDisk {
-        PretendDisk(Rc::new(RefCell::new(State {
+        PretendDisk(Arc::new(Mutex::new(State {
             files: Vec::new(),
             names: BTreeMap::new(),
             synced_names: BTreeMap::new(),
@@ -55,17 +54,21 @@ impl PretendDisk {
         })))
     }
 
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+
     pub fn cut_power_after(&self, steps: usize) {
-        self.0.borrow_mut().steps_left = steps;
+        self.state().steps_left = steps;
     }
 
     pub fn keep_power(&self) {
-        self.0.borrow_mut().steps_left = usize::MAX;
+        self.state().steps_left = usize::MAX;
     }
 
     /// Everything that wasn't synced is kept, lost, or partly turned into nonsense.
     pub fn cut_power(&self) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         let State {
             files,
             names,
@@ -89,19 +92,19 @@ impl PretendDisk {
     }
 
     pub fn length(&self, name: &str) -> usize {
-        let state = self.0.borrow();
+        let state = self.state();
         state.files[state.names[name]].written.len()
     }
 
     pub fn flip_bit(&self, name: &str, position: usize) {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         let file = state.names[name];
         let bit = state.random.u8(0..8);
         state.files[file].written[position] ^= 1 << bit;
     }
 
     pub fn lose(&self, name: &str) {
-        self.0.borrow_mut().names.remove(name);
+        self.state().names.remove(name);
     }
 }
 
@@ -172,17 +175,17 @@ impl State {
 
 impl Folder for PretendDisk {
     fn names(&self) -> io::Result<Vec<String>> {
-        Ok(self.0.borrow().names.keys().cloned().collect())
+        Ok(self.state().names.keys().cloned().collect())
     }
 
     fn open(&self, name: &str) -> io::Result<Box<dyn DiskFile>> {
-        let file = self.0.borrow().find(name)?;
+        let file = self.state().find(name)?;
         let disk = self.clone();
         Ok(Box::new(OpenFile { disk, file }))
     }
 
     fn create(&self, name: &str) -> io::Result<Box<dyn DiskFile>> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         state.step()?;
         let file = match state.find(name) {
             Ok(file) => {
@@ -201,7 +204,7 @@ impl Folder for PretendDisk {
     }
 
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         state.step()?;
         let file = state.find(from)?;
         state.change_names(NameChange::Rename {
@@ -213,7 +216,7 @@ impl Folder for PretendDisk {
     }
 
     fn remove(&self, name: &str) -> io::Result<()> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         state.step()?;
         state.find(name)?;
         state.change_names(NameChange::Remove(name.to_string()));
@@ -221,7 +224,7 @@ impl Folder for PretendDisk {
     }
 
     fn sync(&self) -> io::Result<()> {
-        let mut state = self.0.borrow_mut();
+        let mut state = self.state();
         state.step()?;
         state.synced_names = state.names.clone();
         state.name_changes.clear();
@@ -236,11 +239,11 @@ struct OpenFile {
 
 impl DiskFile for OpenFile {
     fn read_all(&mut self) -> io::Result<Vec<u8>> {
-        Ok(self.disk.0.borrow().files[self.file].written.clone())
+        Ok(self.disk.state().files[self.file].written.clone())
     }
 
     fn read_part(&self, position: u64, length: usize) -> io::Result<Vec<u8>> {
-        let state = self.disk.0.borrow();
+        let state = self.disk.state();
         let start = position as usize;
         let part = state.files[self.file].written.get(start..start + length);
         part.map(<[u8]>::to_vec)
@@ -248,7 +251,7 @@ impl DiskFile for OpenFile {
     }
 
     fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut state = self.disk.0.borrow_mut();
+        let mut state = self.disk.state();
         if state.steps_left == 0 {
             // The power went out halfway through writing.
             let part = state.random.usize(0..=bytes.len());
@@ -260,7 +263,7 @@ impl DiskFile for OpenFile {
     }
 
     fn sync(&mut self) -> io::Result<()> {
-        let mut state = self.disk.0.borrow_mut();
+        let mut state = self.disk.state();
         state.step()?;
         let file = &mut state.files[self.file];
         file.synced = file.written.clone();
@@ -268,7 +271,7 @@ impl DiskFile for OpenFile {
     }
 
     fn truncate(&mut self, length: usize) -> io::Result<()> {
-        let mut state = self.disk.0.borrow_mut();
+        let mut state = self.disk.state();
         state.step()?;
         state.files[self.file].written.truncate(length);
         Ok(())

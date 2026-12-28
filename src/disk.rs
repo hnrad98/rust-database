@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use crate::error::Error;
 
 /// What the database needs from its folder. The tests use a pretend one that loses data.
-pub trait Folder {
+/// `Sync` means that several cores may read from it at once.
+pub trait Folder: Sync {
     fn names(&self) -> io::Result<Vec<String>>;
 
     fn open(&self, name: &str) -> io::Result<Box<dyn DiskFile>>;

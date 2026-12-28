@@ -1,6 +1,6 @@
 //! Totals: functions that turn many values into one, such as `sum(price)`.
 
-use std::cmp::Ordering;
+use std::sync::Arc;
 
 use crate::decimal::MAX_PRECISION;
 use crate::error::Error;
@@ -84,12 +84,56 @@ impl Running {
         }
     }
 
+    /// Adds what another one has for the groups in `rows`. Those can have other numbers
+    /// here: `groups` says for each of them which one it is.
+    pub fn merge(
+        &mut self,
+        total: &Total,
+        other: &Running,
+        rows: &[usize],
+        groups: &[usize],
+        count: usize,
+    ) {
+        let pairs = rows.iter().zip(groups);
+        match (self, other) {
+            (Running::Count(counts), Running::Count(others)) => {
+                counts.resize(count, 0);
+                for (row, group) in pairs {
+                    counts[*group] += others[*row];
+                }
+            }
+            (
+                Running::Sum { sums, counts },
+                Running::Sum {
+                    sums: other_sums,
+                    counts: other_counts,
+                },
+            ) => {
+                sums.resize(count, 0);
+                counts.resize(count, 0);
+                for (row, group) in pairs {
+                    sums[*group] += other_sums[*row];
+                    counts[*group] += other_counts[*row];
+                }
+            }
+            (Running::Best(best), Running::Best(others)) => {
+                best.resize(count, None);
+                for (row, group) in pairs {
+                    total.keep_best(&mut best[*group], &others[*row]);
+                }
+            }
+            (Running::BestText(best), Running::BestText(others)) => {
+                best.resize(count, None);
+                for (row, group) in pairs {
+                    total.keep_best(&mut best[*group], &others[*row]);
+                }
+            }
+            _ => unreachable!("both are for the same total"),
+        }
+    }
+
     /// `groups` says for each value which group it's for, and `count` how many there are.
     pub fn add(&mut self, total: &Total, series: &Series, groups: &[usize], count: usize) {
-        let is_better = |order: Ordering| match total.function {
-            Function::Smallest => order.is_lt(),
-            _ => order.is_gt(),
-        };
         let rows = groups.iter().copied().enumerate();
         match self {
             Running::Count(counts) => {
@@ -111,11 +155,7 @@ impl Running {
             Running::Best(best) => {
                 best.resize(count, None);
                 for (row, group) in rows {
-                    if let Some(new) = series.number(row)
-                        && best[group].is_none_or(|best| is_better(new.cmp(&best)))
-                    {
-                        best[group] = Some(new);
-                    }
+                    total.keep_best(&mut best[group], &series.number(row));
                 }
             }
             Running::BestText(best) => {
@@ -124,7 +164,7 @@ impl Running {
                     if let Some(new) = series.text(row)
                         && best[group]
                             .as_deref()
-                            .is_none_or(|best| is_better(new.cmp(best)))
+                            .is_none_or(|best| total.is_better(new, best))
                     {
                         best[group] = Some(new.to_string());
                     }
@@ -154,11 +194,27 @@ impl Running {
                     .collect()
             }
         };
-        Ok(Series::new(data_type, numbers, numbering.into_texts()))
+        let texts = Arc::new(numbering.into_texts());
+        Ok(Series::new(data_type, numbers, texts))
     }
 }
 
 impl Total {
+    fn is_better<T: Ord + ?Sized>(&self, new: &T, best: &T) -> bool {
+        match self.function {
+            Function::Smallest => new < best,
+            _ => new > best,
+        }
+    }
+
+    fn keep_best<T: Ord + Clone>(&self, best: &mut Option<T>, new: &Option<T>) {
+        if let Some(new) = new
+            && best.as_ref().is_none_or(|best| self.is_better(new, best))
+        {
+            *best = Some(new.clone());
+        }
+    }
+
     fn sum_or_average(&self, sum: i128, count: i64) -> Result<Option<i64>, Error> {
         if count == 0 {
             return Ok(None);

@@ -1,7 +1,7 @@
 //! Many values of one type, for doing the same thing to all of them.
 
 use std::cmp::Ordering;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use jiff::Span;
 use jiff::civil::{Date, date};
@@ -24,7 +24,7 @@ pub struct Series {
     pub numbers: Vec<i64>,
     /// Which ones are NULL. The numbers of those mean nothing. `None` if there are none.
     pub nulls: Option<Vec<bool>>,
-    pub texts: Rc<Texts>,
+    pub texts: Arc<Texts>,
 }
 
 impl Series {
@@ -38,10 +38,10 @@ impl Series {
             Value::Text(text) => Some(numbering.number(text)),
         });
         let numbers = numbers.collect();
-        Series::new(data_type, numbers, numbering.into_texts())
+        Series::new(data_type, numbers, Arc::new(numbering.into_texts()))
     }
 
-    pub fn new(data_type: DataType, numbers: Vec<Option<i64>>, texts: Texts) -> Series {
+    pub fn new(data_type: DataType, numbers: Vec<Option<i64>>, texts: Arc<Texts>) -> Series {
         // A NULL gets a number that is there already, so it never makes the others wider
         // when they are packed.
         let filler = numbers.iter().flatten().copied().min().unwrap_or(0);
@@ -50,7 +50,7 @@ impl Series {
             data_type,
             nulls: has_nulls.then(|| numbers.iter().map(Option::is_none).collect()),
             numbers: numbers.iter().map(|n| n.unwrap_or(filler)).collect(),
-            texts: Rc::new(texts),
+            texts,
         }
     }
 
@@ -113,7 +113,7 @@ impl Series {
             data_type: self.data_type,
             numbers: rows.iter().map(|row| self.numbers[*row]).collect(),
             nulls: nulls.map(|nulls| rows.iter().map(|row| nulls[*row]).collect()),
-            texts: Rc::clone(&self.texts),
+            texts: Arc::clone(&self.texts),
         }
     }
 
@@ -141,7 +141,7 @@ impl Series {
             },
             numbers: Vec::with_capacity(self.numbers.len()),
             nulls,
-            texts: Rc::default(),
+            texts: Arc::default(),
         };
 
         // 2.5 + 0.25 is 250 + 25 steps of 0.01.
@@ -288,7 +288,7 @@ mod tests {
             .iter()
             .map(|text| text.map(|text| numbering.number(text)));
         let numbers = numbers.collect();
-        Series::new(DataType::Text, numbers, numbering.into_texts())
+        Series::new(DataType::Text, numbers, Arc::new(numbering.into_texts()))
     }
 
     #[test]
