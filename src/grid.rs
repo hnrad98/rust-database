@@ -25,7 +25,7 @@ pub fn tables(database: &Database) -> String {
     let mut grid = new_grid();
     grid.set_header(["table", "rows"]);
     for (name, table) in database.tables() {
-        grid.add_row([name.clone(), table.rows().len().to_string()]);
+        grid.add_row([name.clone(), table.row_count().to_string()]);
     }
     if let Some(rows) = grid.column_mut(1) {
         rows.set_cell_alignment(CellAlignment::Right);

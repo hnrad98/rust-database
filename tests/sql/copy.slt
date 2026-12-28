@@ -1,0 +1,81 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement count 4
+COPY sales FROM 'tests/data/sales.csv' (HEADER)
+
+# An empty field is NULL. The last item has a line break in it.
+query ????
+SELECT * FROM sales WHERE id < 4 ORDER BY id
+----
+1 apple 2.50 2026-12-01
+2 pear, green NULL NULL
+3 said "hi" -0.50 2026-12-03
+
+query ?
+SELECT id FROM sales WHERE item = 'two
+lines'
+----
+4
+
+# Rows from a file and rows from INSERT are the same to a question.
+statement count 1
+INSERT INTO sales VALUES (5, 'fig', 1, NULL)
+
+statement count 2
+COPY sales FROM 'tests/data/no_header.csv' WITH (FORMAT CSV, HEADER FALSE)
+
+query ??
+SELECT id, price FROM sales ORDER BY price DESC, id LIMIT 6
+----
+4 7.00
+2 3.00
+1 2.50
+1 2.50
+5 1.00
+3 -0.50
+
+statement count 0
+COPY sales FROM 'tests/data/empty.csv'
+
+statement error The first line of tests/data/other_order.csv should be id,item,price,sold, not item,id,price,sold
+COPY sales FROM 'tests/data/other_order.csv' (HEADER)
+
+# The row before it is fine, but it's all or nothing.
+statement error Line 5 of tests/data/wrong_price.csv: Column price in table sales takes decimal\(10,2\), not "2.505"
+COPY sales FROM 'tests/data/wrong_price.csv' (HEADER)
+
+statement error Line 2 of tests/data/short_row.csv: .* expected 4, found 3
+COPY sales FROM 'tests/data/short_row.csv' (HEADER)
+
+statement error Line 1 of tests/data/sales.csv: Column id in table sales takes int, not "id"
+COPY sales FROM 'tests/data/sales.csv'
+
+statement error Can't read tests/data/none.csv
+COPY sales FROM 'tests/data/none.csv'
+
+statement error No table "other"
+COPY other FROM 'tests/data/sales.csv' (HEADER)
+
+statement error Not supported
+COPY sales TO 'tests/data/new.csv'
+
+statement error Not supported
+COPY sales FROM 'tests/data/sales.csv' (HEADER, DELIMITER ';')
+
+statement error isn't supported
+COPY sales (id, item, price, sold) FROM 'tests/data/sales.csv' (HEADER)
+
+statement error Not supported
+COPY sales FROM STDIN
+
+query ?
+SELECT id FROM sales ORDER BY id
+----
+1
+1
+2
+2
+3
+4
+5

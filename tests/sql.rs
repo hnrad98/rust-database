@@ -4,7 +4,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use rust_database::database::{Answer, Database};
-use rust_database::disk::LogFile;
+use rust_database::disk::RealFolder;
 use rust_database::error::Error;
 use rust_database::statement;
 use rust_database::value::Value;
@@ -18,7 +18,7 @@ impl DB for Folder {
     type ColumnType = DefaultColumnType;
 
     fn run(&mut self, sql: &str) -> Result<DBOutput<DefaultColumnType>, Error> {
-        let mut database = Database::open(Box::new(LogFile::open(&self.0)?))?;
+        let mut database = Database::open(Box::new(RealFolder::open(&self.0)?))?;
         let statements = statement::read(sql)?;
         match database.run(&statements[0])? {
             Answer::Created(_) => Ok(DBOutput::StatementComplete(0)),

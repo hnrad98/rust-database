@@ -44,6 +44,23 @@ pub enum Value {
 }
 
 impl Value {
+    /// Reads one field of a CSV file. An empty field is NULL.
+    /// Returns `None` if the text doesn't fit the type.
+    pub fn parse(text: &str, data_type: DataType) -> Option<Value> {
+        if text.is_empty() {
+            return Some(Value::Null);
+        }
+        let value = match data_type {
+            DataType::Int => Value::Int(text.parse().ok()?),
+            DataType::Decimal { precision, scale } => {
+                Value::Decimal(Decimal::parse(text, precision, scale)?)
+            }
+            DataType::Date => Value::Date(parse_date(text)?),
+            DataType::Text => Value::Text(text.to_string()),
+        };
+        Some(value)
+    }
+
     /// Turns the value into another type, but only if nothing gets lost on the way.
     pub fn convert(self, data_type: DataType) -> Option<Value> {
         let converted = match (self, data_type) {

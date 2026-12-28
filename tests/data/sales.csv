@@ -1,0 +1,6 @@
+id,item,price,sold
+1,apple,2.50,2026-12-01
+2,"pear, green",,
+3,"said ""hi""",-0.5,2026-12-03
+4,"two
+lines",7,2026-12-04

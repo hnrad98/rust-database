@@ -1,5 +1,7 @@
 use std::cmp::Ordering;
+use std::mem;
 
+use crate::disk::Folder;
 use crate::error::Error;
 use crate::expression::{Condition, Expression};
 use crate::table::{Column, Table};
@@ -39,28 +41,74 @@ pub struct Order {
     pub descending: bool,
 }
 
-impl Select {
-    pub fn run(&self, table: &Table) -> Result<Vec<Vec<Value>>, Error> {
-        let mut found = Vec::new();
-        for row in table.rows() {
-            if self.wants(row)? {
-                found.push(row);
-            }
-        }
-        if !self.order.is_empty() {
-            found = self.sort(found)?;
-        }
-        found.truncate(self.limit.unwrap_or(usize::MAX));
+/// A row that belongs in the answer.
+struct Found {
+    /// The values it's sorted by.
+    key: Vec<Value>,
+    values: Vec<Value>,
+}
 
-        let mut answer = Vec::new();
-        for row in found {
-            let mut values = Vec::new();
-            for output in &self.outputs {
-                values.push(output.expression.value(row)?);
+impl Select {
+    pub fn run(&self, table: &Table, folder: &dyn Folder) -> Result<Vec<Vec<Value>>, Error> {
+        let needed = self.needed_columns(table);
+        // One row that we fill again and again. Columns that aren't needed stay NULL.
+        let mut row = vec![Value::Null; table.columns().len()];
+        let mut found = Vec::new();
+        for (file, block) in table.blocks() {
+            if self.has_enough(&found) {
+                break;
             }
-            answer.push(values);
+            let mut columns = file.read_block(folder, block, table.columns(), &needed)?;
+            for position in 0..block.rows {
+                for (number, values) in &mut columns {
+                    row[*number] = mem::replace(&mut values[position], Value::Null);
+                }
+                self.look_at(&row, &mut found)?;
+            }
         }
-        Ok(answer)
+        for row in table.recent_rows() {
+            self.look_at(row, &mut found)?;
+        }
+
+        found.sort_by(|left, right| self.compare_keys(&left.key, &right.key));
+        found.truncate(self.limit.unwrap_or(usize::MAX));
+        Ok(found.into_iter().map(|found| found.values).collect())
+    }
+
+    fn needed_columns(&self, table: &Table) -> Vec<bool> {
+        let mut needed = vec![false; table.columns().len()];
+        for output in &self.outputs {
+            output.expression.mark_columns(&mut needed);
+        }
+        for order in &self.order {
+            order.expression.mark_columns(&mut needed);
+        }
+        if let Some(condition) = &self.condition {
+            condition.mark_columns(&mut needed);
+        }
+        needed
+    }
+
+    /// With ORDER BY, the row that goes first may be the last one we read.
+    fn has_enough(&self, found: &[Found]) -> bool {
+        self.order.is_empty() && self.limit.is_some_and(|limit| found.len() >= limit)
+    }
+
+    /// Adds the row to `found` if it belongs in the answer.
+    fn look_at(&self, row: &[Value], found: &mut Vec<Found>) -> Result<(), Error> {
+        if self.has_enough(found) || !self.wants(row)? {
+            return Ok(());
+        }
+        let mut key = Vec::new();
+        for order in &self.order {
+            key.push(order.expression.value(row)?);
+        }
+        let mut values = Vec::new();
+        for output in &self.outputs {
+            values.push(output.expression.value(row)?);
+        }
+        found.push(Found { key, values });
+        Ok(())
     }
 
     /// A row counts only if the condition is true. Unknown isn't enough.
@@ -69,19 +117,6 @@ impl Select {
             Some(condition) => Ok(condition.check(row)? == Some(true)),
             None => Ok(true),
         }
-    }
-
-    fn sort<'a>(&self, rows: Vec<&'a Vec<Value>>) -> Result<Vec<&'a Vec<Value>>, Error> {
-        let mut keyed = Vec::new();
-        for row in rows {
-            let mut key = Vec::new();
-            for order in &self.order {
-                key.push(order.expression.value(row)?);
-            }
-            keyed.push((key, row));
-        }
-        keyed.sort_by(|(left, _), (right, _)| self.compare_keys(left, right));
-        Ok(keyed.into_iter().map(|(_, row)| row).collect())
     }
 
     fn compare_keys(&self, left: &[Value], right: &[Value]) -> Ordering {

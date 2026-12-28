@@ -10,6 +10,7 @@ use crate::database::Database;
 use crate::decimal::MAX_PRECISION;
 use crate::error::Error;
 use crate::expression::Expression;
+use crate::load::Load;
 use crate::select::{Order, Output, Select};
 use crate::table::{Column, Table};
 use crate::translate::{self, Scope};
@@ -18,6 +19,7 @@ use crate::value::{DataType, Value};
 #[derive(Debug)]
 pub enum Statement {
     Change(Change),
+    Load(Load),
     Select(Select),
 }
 
@@ -52,6 +54,7 @@ pub fn check(statement: &ast::Statement, database: &Database) -> Result<Statemen
     match statement {
         ast::Statement::CreateTable(create) => Ok(Statement::Change(create_table(create)?)),
         ast::Statement::Insert(insert) => Ok(Statement::Change(add_rows(insert, database)?)),
+        ast::Statement::Copy { .. } => Ok(Statement::Load(load(statement)?)),
         ast::Statement::Query(query) => Ok(Statement::Select(select(query, database)?)),
         _ => Err(Error::Unsupported(statement.to_string())),
     }
@@ -187,11 +190,48 @@ fn read_row(
         let value = translate::expression(expr, scope)?.expression.value(&[])?;
         let column = &table.columns()[*position];
         let Some(converted) = value.clone().convert(column.data_type) else {
-            return Err(table.wrong_value(column, &value));
+            return Err(table.wrong_value(column, &value.to_string()));
         };
         row[*position] = converted;
     }
     Ok(row)
+}
+
+fn load(statement: &ast::Statement) -> Result<Load, Error> {
+    let unsupported = || Error::Unsupported(statement.to_string());
+    let ast::Statement::Copy {
+        source: ast::CopySource::Table { table_name, .. },
+        to: false,
+        target,
+        options,
+        ..
+    } = statement
+    else {
+        return Err(unsupported());
+    };
+    let ast::CopyTarget::File { filename } = target else {
+        return Err(unsupported());
+    };
+
+    let mut header = false;
+    for option in options {
+        match option {
+            ast::CopyOption::Format(name) if translate::name(name) == "csv" => {}
+            ast::CopyOption::Header(yes) => header = *yes,
+            _ => return Err(Error::Unsupported(option.to_string())),
+        }
+    }
+
+    let mut understood = format!("COPY {table_name} FROM {target}");
+    if !options.is_empty() {
+        understood += &format!(" ({})", list(options));
+    }
+    check_nothing_is_left(statement.to_string(), understood)?;
+    Ok(Load {
+        table: plain_name(table_name)?,
+        path: filename.into(),
+        header,
+    })
 }
 
 fn select(query: &ast::Query, database: &Database) -> Result<Select, Error> {

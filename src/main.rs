@@ -4,7 +4,7 @@ use std::process::ExitCode;
 
 use clap::Parser;
 use rust_database::database::Database;
-use rust_database::disk::LogFile;
+use rust_database::disk::RealFolder;
 use rust_database::shell;
 
 /// A small database that keeps its data in one folder.
@@ -27,8 +27,8 @@ fn main() -> ExitCode {
 }
 
 fn run(arguments: Arguments) -> Result<(), Box<dyn Error>> {
-    let file = LogFile::open(&arguments.folder)?;
-    let mut database = Database::open(Box::new(file))?;
+    let folder = RealFolder::open(&arguments.folder)?;
+    let mut database = Database::open(Box::new(folder))?;
     if database.removed() > 0 {
         eprintln!(
             "The last save was unfinished, so it was removed ({} bytes)",

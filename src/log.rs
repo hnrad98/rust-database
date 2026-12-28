@@ -11,14 +11,19 @@
 
 use crate::bytes::Reader;
 use crate::change::Change;
-use crate::disk::Disk;
+use crate::column_file;
+use crate::disk::{DiskFile, Folder};
 use crate::error::Error;
+
+const NAME: &str = "changes.log";
+/// The next log, until it's finished and takes the place of the old one.
+pub const NEW_NAME: &str = "changes.new";
 
 const HEADER: &[u8] = b"changes1";
 const MARK: &[u8] = b"SAVE";
 
 pub struct Log {
-    disk: Box<dyn Disk>,
+    file: Box<dyn DiskFile>,
     next_number: u64,
     failed: bool,
 }
@@ -32,13 +37,22 @@ pub struct Opened {
 }
 
 impl Log {
-    pub fn open(mut disk: Box<dyn Disk>) -> Result<Opened, Error> {
-        let mut bytes = disk.read_all()?;
+    pub fn open(folder: &dyn Folder) -> Result<Opened, Error> {
+        let names = folder.names()?;
+        let mut file = if names.iter().any(|name| name == NAME) {
+            folder.open(NAME)?
+        } else if names.iter().any(|name| column_file::number(name).is_some()) {
+            // A new log would make all the rows in those files disappear.
+            return Err(Error::MissingFile(NAME.to_string()));
+        } else {
+            folder.create(NAME)?
+        };
+        let mut bytes = file.read_all()?;
 
         // Saves only start after the header is on disk, so a file this short has none.
         if bytes.len() <= HEADER.len() && bytes != HEADER {
-            disk.truncate(0)?;
-            disk.append(HEADER)?;
+            file.truncate(0)?;
+            file.append(HEADER)?;
             bytes = HEADER.to_vec();
         }
         let Some(saves) = bytes.strip_prefix(HEADER) else {
@@ -48,13 +62,15 @@ impl Log {
         let (changes, length) = read_saves(saves)?;
         let removed = saves.len() - length;
         if removed > 0 {
-            disk.truncate(HEADER.len() + length)?;
+            file.truncate(HEADER.len() + length)?;
         }
         // If the program was killed, its last save may not have reached the disk yet.
-        disk.sync()?;
+        // The same goes for the name, if this log had just taken the place of another.
+        file.sync()?;
+        folder.sync()?;
 
         let log = Log {
-            disk,
+            file,
             next_number: changes.len() as u64 + 1,
             failed: false,
         };
@@ -74,11 +90,37 @@ impl Log {
         // If a step below fails, half a save may be left in the file. Writing more
         // after it would look like damage, so this stays true until the next opening.
         self.failed = true;
-        self.disk.append(&to_save(self.next_number, change))?;
-        self.disk.sync()?;
+        self.file.append(&to_save(self.next_number, change))?;
+        self.file.sync()?;
         self.failed = false;
 
         self.next_number += 1;
+        Ok(())
+    }
+
+    /// Starts a new log with only these changes. The old one stays until the new one is
+    /// complete, so it doesn't matter when this is interrupted.
+    pub fn replace(&mut self, folder: &dyn Folder, changes: &[Change]) -> Result<(), Error> {
+        if self.failed {
+            return Err(Error::SaveFailedBefore);
+        }
+
+        let mut bytes = HEADER.to_vec();
+        for (number, change) in (1..).zip(changes) {
+            bytes.extend(to_save(number, change));
+        }
+        let mut file = folder.create(NEW_NAME)?;
+        file.append(&bytes)?;
+        file.sync()?;
+
+        // If a step below fails, either of the two logs may be the one we find next time.
+        self.failed = true;
+        folder.rename(NEW_NAME, NAME)?;
+        folder.sync()?;
+        self.failed = false;
+
+        self.file = file;
+        self.next_number = changes.len() as u64 + 1;
         Ok(())
     }
 }

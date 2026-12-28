@@ -1,217 +1,290 @@
 //! Cuts the power on a pretend disk, and checks what's left.
 
-use std::cell::RefCell;
-use std::io;
-use std::rc::Rc;
+mod pretend_disk;
 
-use rust_database::database::Database;
-use rust_database::disk::Disk;
+use std::fs;
+use std::path::Path;
+
+use pretend_disk::PretendDisk;
+use rust_database::database::{Answer, Database};
+use rust_database::disk::Folder;
 use rust_database::error::Error;
 use rust_database::statement;
 use rust_database::value::Value;
 
-const CREATE: &str = "CREATE TABLE sales (id INT, item TEXT)";
-const SECTOR: usize = 512;
+/// So small that rows move to a column file all the time.
+const BLOCK_ROWS: usize = 4;
 
-/// Keeps apart what is written and what is synced. After a power cut, everything that
-/// wasn't synced is kept, lost, or partly turned into nonsense, one sector at a time.
-struct PretendDisk {
-    written: Vec<u8>,
-    synced: Vec<u8>,
-    /// The power goes out after this many steps.
-    steps_left: usize,
-    random: fastrand::Rng,
+/// Two tables, because moving the rows of one must leave the other alone.
+const TABLES: [&str; 2] = ["sales", "returns"];
+
+fn open(disk: &PretendDisk) -> Result<Database, Error> {
+    Database::with_blocks(Box::new(disk.clone()), BLOCK_ROWS)
 }
 
-impl PretendDisk {
-    fn new(seed: u64) -> PretendDisk {
-        PretendDisk {
-            written: Vec::new(),
-            synced: Vec::new(),
-            steps_left: usize::MAX,
-            random: fastrand::Rng::with_seed(seed),
-        }
-    }
-
-    fn step(&mut self) -> io::Result<()> {
-        if self.steps_left == 0 {
-            return Err(io::Error::other("the power is out"));
-        }
-        self.steps_left -= 1;
-        Ok(())
-    }
-
-    fn cut_power(&mut self) {
-        match self.random.u8(0..3) {
-            0 => {}
-            1 => self.written = self.synced.clone(),
-            _ => self.damage_unsynced(),
-        }
-        self.synced = self.written.clone();
-        self.steps_left = usize::MAX;
-    }
-
-    fn damage_unsynced(&mut self) {
-        // There's nothing after the synced part if the file was made shorter.
-        let mut position = self.synced.len().min(self.written.len());
-        let end = self.random.usize(position..=self.written.len());
-        self.written.truncate(end);
-        while position < end {
-            let next = ((position / SECTOR + 1) * SECTOR).min(end);
-            match self.random.u8(0..3) {
-                0 => {}
-                1 => self.written[position..next].fill(0),
-                _ => self.random.fill(&mut self.written[position..next]),
-            }
-            position = next;
-        }
-    }
+fn run(database: &mut Database, sql: &str) -> Result<Answer, Error> {
+    database.run(&statement::read(sql)?[0])
 }
 
-/// The database owns one of these, and the test keeps another to the same disk.
-#[derive(Clone)]
-struct SharedDisk(Rc<RefCell<PretendDisk>>);
-
-impl Disk for SharedDisk {
-    fn read_all(&mut self) -> io::Result<Vec<u8>> {
-        Ok(self.0.borrow().written.clone())
-    }
-
-    fn append(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut disk = self.0.borrow_mut();
-        if disk.steps_left == 0 {
-            // The power went out halfway through writing.
-            let part = disk.random.usize(0..=bytes.len());
-            disk.written.extend(&bytes[..part]);
-        }
-        disk.step()?;
-        disk.written.extend(bytes);
-        Ok(())
-    }
-
-    fn sync(&mut self) -> io::Result<()> {
-        let mut disk = self.0.borrow_mut();
-        disk.step()?;
-        disk.synced = disk.written.clone();
-        Ok(())
-    }
-
-    fn truncate(&mut self, length: usize) -> io::Result<()> {
-        let mut disk = self.0.borrow_mut();
-        disk.step()?;
-        disk.written.truncate(length);
-        Ok(())
-    }
-}
-
-fn open(disk: &SharedDisk) -> Result<Database, Error> {
-    Database::open(Box::new(disk.clone()))
-}
-
-fn run(database: &mut Database, sql: &str) -> Result<(), Error> {
-    database.run(&statement::read(sql)?[0])?;
-    Ok(())
-}
-
-fn add(database: &mut Database, id: usize, random: &mut fastrand::Rng) -> Result<(), Error> {
-    let item = "x".repeat(random.usize(0..700));
+fn create(database: &mut Database, table: &str) -> Result<Answer, Error> {
     run(
         database,
-        &format!("INSERT INTO sales VALUES ({id}, '{item}')"),
+        &format!("CREATE TABLE {table} (id INT, item TEXT)"),
     )
 }
 
-/// Checks that the rows are 0, 1, 2 and so on, so none is missing or doubled.
-fn count_rows(database: &Database) -> usize {
-    let rows = database.table("sales").unwrap().rows();
-    for (position, row) in rows.iter().enumerate() {
-        assert_eq!(row[0], Value::Int(position as i64));
+fn insert(
+    database: &mut Database,
+    table: &str,
+    first: usize,
+    count: usize,
+) -> Result<Answer, Error> {
+    let rows: Vec<_> = (first..first + count)
+        .map(|id| format!("({id}, '{}')", item(id)))
+        .collect();
+    let sql = format!("INSERT INTO {table} VALUES {}", rows.join(", "));
+    run(database, &sql)
+}
+
+fn copy(
+    database: &mut Database,
+    table: &str,
+    first: usize,
+    count: usize,
+    folder: &Path,
+) -> Result<Answer, Error> {
+    let lines: Vec<_> = (first..first + count)
+        .map(|id| format!("{id},{}\n", item(id)))
+        .collect();
+    let path = folder.join("rows.csv");
+    fs::write(&path, lines.concat()).unwrap();
+    run(database, &format!("COPY {table} FROM '{}'", path.display()))
+}
+
+/// Longer for some rows than for others, and up to more than one sector.
+fn item(id: usize) -> String {
+    format!("{id}x").repeat(1 + id * 7 % 150)
+}
+
+/// Checks that the rows are 0, 1, 2 and so on, so none is missing, doubled or changed.
+fn count_rows(database: &mut Database, table: &str) -> usize {
+    let answer = run(
+        database,
+        &format!("SELECT id, item FROM {table} ORDER BY id"),
+    );
+    let Ok(Answer::Rows { rows, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    for (id, row) in rows.iter().enumerate() {
+        assert_eq!(*row, [Value::Int(id as i64), Value::Text(item(id))]);
     }
     rows.len()
 }
 
+fn count_both(database: &mut Database) -> [usize; 2] {
+    TABLES.map(|table| count_rows(database, table))
+}
+
+/// Adds rows to both tables until the power goes out. Returns how many rows each has
+/// then, and how many it would have if the last statement was saved after all.
+fn add_until_it_fails(
+    database: &mut Database,
+    mut rows: [usize; 2],
+    csv_folder: &Path,
+    random: &mut fastrand::Rng,
+) -> ([usize; 2], [usize; 2]) {
+    loop {
+        let table = random.usize(0..2);
+        let first = rows[table];
+        let count = random.usize(1..4);
+        let result = match random.u8(0..4) {
+            0 => copy(database, TABLES[table], first, count, csv_folder),
+            _ => insert(database, TABLES[table], first, count),
+        };
+        let before = rows;
+        rows[table] += count;
+        if result.is_err() {
+            return (before, rows);
+        }
+    }
+}
+
 #[test]
 fn no_confirmed_row_is_lost_in_10_000_power_cuts() {
+    let csv_folder = tempfile::tempdir().unwrap();
     let mut random = fastrand::Rng::with_seed(1);
     let mut removed = 0;
     let mut unconfirmed = 0;
+    let mut leftovers = 0;
     for seed in 0..1000 {
-        let disk = SharedDisk(Rc::new(RefCell::new(PretendDisk::new(seed))));
-        let mut created = false;
-        let mut rows = 0;
+        let disk = PretendDisk::new(seed);
+        let mut database = open(&disk).unwrap();
+        for table in TABLES {
+            create(&mut database, table).unwrap();
+        }
+        drop(database);
+        let mut rows = [0, 0];
 
         for _ in 0..10 {
-            disk.0.borrow_mut().steps_left = random.usize(0..16);
-            let mut confirmed = rows;
+            disk.cut_power_after(random.usize(0..40));
+            let (mut confirmed, mut one_more) = (rows, rows);
             if let Ok(mut database) = open(&disk) {
-                if !created {
-                    created = run(&mut database, CREATE).is_ok();
-                }
-                while created && add(&mut database, confirmed, &mut random).is_ok() {
-                    confirmed += 1;
-                }
+                (confirmed, one_more) =
+                    add_until_it_fails(&mut database, rows, csv_folder.path(), &mut random);
             }
             // Sometimes only the program dies. Then what it left behind is shown to the
-            // user first, and may not disappear after that.
-            disk.0.borrow_mut().steps_left = usize::MAX;
-            if created && random.bool() {
-                confirmed = count_rows(&open(&disk).unwrap());
+            // user first, and nothing may change after that.
+            disk.keep_power();
+            if random.bool() {
+                let shown = count_both(&mut open(&disk).unwrap());
+                assert!(shown == confirmed || shown == one_more);
+                (confirmed, one_more) = (shown, shown);
             }
-            disk.0.borrow_mut().cut_power();
+            disk.cut_power();
 
-            let database = open(&disk).expect("a power cut isn't damage");
+            let files_before = disk.names().unwrap().len();
+            let mut database = open(&disk).expect("a power cut isn't damage");
+            leftovers += (disk.names().unwrap().len() < files_before) as usize;
             removed += (database.removed() > 0) as usize;
-            if !created {
-                created = database.table("sales").is_ok();
-                continue;
-            }
-            rows = count_rows(&database);
-            assert!(rows >= confirmed, "{confirmed} confirmed, {rows} found");
-            assert!(rows <= confirmed + 1, "{confirmed} confirmed, {rows} found");
-            unconfirmed += rows - confirmed;
+
+            // The last statement may be saved without the database getting to say so.
+            // Then all of its rows are there.
+            rows = count_both(&mut database);
+            assert!(
+                rows == confirmed || rows == one_more,
+                "{confirmed:?} or {one_more:?}, {rows:?} found"
+            );
+            unconfirmed += (rows != confirmed) as usize;
         }
     }
-    println!("{removed} unfinished saves removed, {unconfirmed} rows saved but not confirmed");
-    assert!(removed > 1000);
+    println!("{removed} unfinished saves, {unconfirmed} statements saved but not confirmed");
+    println!("{leftovers} times a file was left over and removed");
+    // Otherwise the power never went out at the interesting moments.
+    assert!(removed > 500);
     assert!(unconfirmed > 100);
+    assert!(leftovers > 1000);
+}
+
+/// The first steps of a database, before anything is in it.
+#[test]
+fn a_power_cut_while_creating_a_table_leaves_all_or_nothing() {
+    for seed in 0..1000 {
+        let disk = PretendDisk::new(seed);
+        disk.cut_power_after(seed as usize % 7);
+        let result = open(&disk).and_then(|mut database| create(&mut database, "sales"));
+        disk.cut_power();
+
+        let mut database = open(&disk).expect("a power cut isn't damage");
+        if database.table("sales").is_ok() {
+            assert_eq!(count_rows(&mut database, "sales"), 0);
+        } else {
+            assert!(result.is_err());
+        }
+    }
+}
+
+/// A database with rows in column files and in the log.
+fn filled(seed: u64) -> PretendDisk {
+    let disk = PretendDisk::new(seed);
+    let mut database = open(&disk).unwrap();
+    create(&mut database, "sales").unwrap();
+    for id in 0..7 {
+        insert(&mut database, "sales", id, 1).unwrap();
+    }
+    disk
 }
 
 #[test]
 fn one_wrong_bit_in_older_saves_is_always_reported() {
     let mut random = fastrand::Rng::with_seed(2);
     for seed in 0..2000 {
-        let disk = SharedDisk(Rc::new(RefCell::new(PretendDisk::new(seed))));
-        let mut database = open(&disk).unwrap();
-        run(&mut database, CREATE).unwrap();
-        for id in 0..5 {
-            add(&mut database, id, &mut random).unwrap();
-        }
-        let older = disk.0.borrow().written.len();
-        add(&mut database, 5, &mut random).unwrap();
+        let disk = filled(seed);
+        let older = disk.length("changes.log");
+        insert(&mut open(&disk).unwrap(), "sales", 7, 1).unwrap();
 
-        let position = random.usize(0..older);
-        disk.0.borrow_mut().written[position] ^= 1 << random.u8(0..8);
+        disk.flip_bit("changes.log", random.usize(0..older));
         let error = open(&disk).err();
         assert!(matches!(error, Some(Error::Damaged(_) | Error::NotALog)));
     }
 }
 
 #[test]
-fn after_a_failed_save_nothing_more_is_saved() {
+fn one_wrong_bit_in_a_column_file_is_always_reported() {
     let mut random = fastrand::Rng::with_seed(3);
-    let disk = SharedDisk(Rc::new(RefCell::new(PretendDisk::new(3))));
-    let mut database = open(&disk).unwrap();
-    run(&mut database, CREATE).unwrap();
-    add(&mut database, 0, &mut random).unwrap();
+    for seed in 0..2000 {
+        let disk = filled(seed);
+        disk.flip_bit("1.columns", random.usize(0..disk.length("1.columns")));
+        let mut database = open(&disk).unwrap();
+        let error = run(&mut database, "SELECT * FROM sales").err();
+        assert!(matches!(error, Some(Error::DamagedColumn { .. })));
+    }
+}
 
-    disk.0.borrow_mut().steps_left = 0;
-    assert!(add(&mut database, 1, &mut random).is_err());
-    disk.0.borrow_mut().steps_left = usize::MAX;
-    let error = add(&mut database, 1, &mut random).unwrap_err();
+#[test]
+fn a_question_only_reads_its_own_columns() {
+    let disk = filled(4);
+    // The file starts with the ids, and the items come after them.
+    disk.flip_bit("1.columns", 0);
+    let mut database = open(&disk).unwrap();
+    assert!(run(&mut database, "SELECT item FROM sales").is_ok());
+    assert!(run(&mut database, "SELECT id FROM sales").is_err());
+    assert!(run(&mut database, "SELECT item FROM sales WHERE id * 2 > 0").is_err());
+    assert!(run(&mut database, "SELECT item FROM sales WHERE 2 * id > 0").is_err());
+    assert!(run(&mut database, "SELECT item FROM sales WHERE NOT id IS NULL").is_err());
+    assert!(run(&mut database, "SELECT item FROM sales ORDER BY id").is_err());
+}
+
+#[test]
+fn a_missing_file_is_reported() {
+    let disk = filled(4);
+    disk.lose("1.columns");
+    let error = open(&disk).err();
+    assert_eq!(error, Some(Error::MissingFile("1.columns".to_string())));
+
+    let disk = filled(4);
+    disk.lose("changes.log");
+    let error = open(&disk).err();
+    assert_eq!(error, Some(Error::MissingFile("changes.log".to_string())));
+}
+
+#[test]
+fn after_a_failed_save_nothing_more_is_saved() {
+    let disk = PretendDisk::new(5);
+    let mut database = open(&disk).unwrap();
+    create(&mut database, "sales").unwrap();
+    insert(&mut database, "sales", 0, 1).unwrap();
+
+    disk.cut_power_after(0);
+    assert!(insert(&mut database, "sales", 1, 1).is_err());
+    disk.keep_power();
+    let error = insert(&mut database, "sales", 1, 1).unwrap_err();
     assert_eq!(error, Error::SaveFailedBefore);
-    assert_eq!(count_rows(&database), 1);
+    assert_eq!(count_rows(&mut database, "sales"), 1);
 
     let mut database = open(&disk).unwrap();
-    add(&mut database, 1, &mut random).unwrap();
-    assert_eq!(count_rows(&open(&disk).unwrap()), 2);
+    insert(&mut database, "sales", 1, 1).unwrap();
+    assert_eq!(count_rows(&mut open(&disk).unwrap(), "sales"), 2);
+}
+
+/// Every step of moving rows fails once. The database must go on as if nothing happened,
+/// or refuse to save, but never lose or double a row.
+#[test]
+fn moving_rows_can_fail_at_every_step() {
+    for steps in 0..20 {
+        let disk = PretendDisk::new(6);
+        let mut database = open(&disk).unwrap();
+        create(&mut database, "sales").unwrap();
+        insert(&mut database, "sales", 0, BLOCK_ROWS).unwrap();
+
+        disk.cut_power_after(steps);
+        let mut rows = BLOCK_ROWS;
+        rows += insert(&mut database, "sales", rows, 1).is_ok() as usize;
+        disk.keep_power();
+        assert_eq!(count_rows(&mut database, "sales"), rows);
+        rows += insert(&mut database, "sales", rows, 1).is_ok() as usize;
+        assert_eq!(count_rows(&mut database, "sales"), rows);
+
+        let found = count_rows(&mut open(&disk).unwrap(), "sales");
+        assert!(found == rows || found == rows + 1, "{found} of {rows}");
+    }
 }

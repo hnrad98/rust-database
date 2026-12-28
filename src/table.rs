@@ -1,3 +1,4 @@
+use crate::column_file::{Block, ColumnFile};
 use crate::error::Error;
 use crate::value::{DataType, Value};
 
@@ -11,7 +12,9 @@ pub struct Column {
 pub struct Table {
     name: String,
     columns: Vec<Column>,
-    rows: Vec<Vec<Value>>,
+    files: Vec<ColumnFile>,
+    /// The newest rows, which are only in the log so far.
+    recent_rows: Vec<Vec<Value>>,
 }
 
 impl Table {
@@ -32,7 +35,8 @@ impl Table {
         Ok(Table {
             name,
             columns,
-            rows: Vec::new(),
+            files: Vec::new(),
+            recent_rows: Vec::new(),
         })
     }
 
@@ -40,15 +44,44 @@ impl Table {
         &self.columns
     }
 
-    pub fn rows(&self) -> &[Vec<Value>] {
-        &self.rows
+    pub fn files(&self) -> &[ColumnFile] {
+        &self.files
+    }
+
+    /// Every block, together with the file it's in.
+    pub fn blocks(&self) -> impl Iterator<Item = (&ColumnFile, &Block)> {
+        self.files
+            .iter()
+            .flat_map(|file| file.blocks.iter().map(move |block| (file, block)))
+    }
+
+    pub fn recent_rows(&self) -> &[Vec<Value>] {
+        &self.recent_rows
+    }
+
+    pub fn row_count(&self) -> usize {
+        let in_files: usize = self.files.iter().map(ColumnFile::row_count).sum();
+        in_files + self.recent_rows.len()
+    }
+
+    /// Turns the fields of one row into values, without adding it yet.
+    pub fn read_row(&self, fields: &csv::StringRecord) -> Result<Vec<Value>, Error> {
+        self.check_count(fields.len())?;
+        let mut row = Vec::with_capacity(fields.len());
+        for (column, field) in self.columns.iter().zip(fields) {
+            let Some(value) = Value::parse(field, column.data_type) else {
+                return Err(self.wrong_value(column, field));
+            };
+            row.push(value);
+        }
+        Ok(row)
     }
 
     pub fn check_row(&self, row: &[Value]) -> Result<(), Error> {
         self.check_count(row.len())?;
         for (column, value) in self.columns.iter().zip(row) {
             if !value.fits(column.data_type) {
-                return Err(self.wrong_value(column, value));
+                return Err(self.wrong_value(column, &value.to_string()));
             }
         }
         Ok(())
@@ -56,7 +89,17 @@ impl Table {
 
     /// The rows must have passed `check_row`.
     pub fn push_rows(&mut self, rows: Vec<Vec<Value>>) {
-        self.rows.extend(rows);
+        self.recent_rows.extend(rows);
+    }
+
+    pub fn push_file(&mut self, file: ColumnFile) {
+        self.files.push(file);
+    }
+
+    /// The file must hold exactly the recent rows.
+    pub fn move_rows_to(&mut self, file: ColumnFile) {
+        self.recent_rows.clear();
+        self.files.push(file);
     }
 
     fn check_count(&self, found: usize) -> Result<(), Error> {
@@ -71,7 +114,7 @@ impl Table {
         })
     }
 
-    pub fn wrong_value(&self, column: &Column, value: &Value) -> Error {
+    pub fn wrong_value(&self, column: &Column, value: &str) -> Error {
         Error::WrongValue {
             table: self.name.clone(),
             column: column.name.clone(),

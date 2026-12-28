@@ -82,6 +82,23 @@ pub enum Error {
     #[error("Can't open the folder {}: {reason}", .folder.display())]
     CantOpen { folder: PathBuf, reason: String },
 
+    #[error("Can't read {}: {reason}", .file.display())]
+    CantRead { file: PathBuf, reason: String },
+
+    #[error("Line {line} of {}: {reason}", .file.display())]
+    InLine {
+        file: PathBuf,
+        line: u64,
+        reason: Box<Error>,
+    },
+
+    #[error("The first line of {} should be {expected}, not {found}", .file.display())]
+    WrongHeader {
+        file: PathBuf,
+        expected: String,
+        found: String,
+    },
+
     #[error("Another program has {} open", .0.display())]
     InUse(PathBuf),
 
@@ -90,6 +107,12 @@ pub enum Error {
 
     #[error("The log is damaged at save {0}. Nothing was changed")]
     Damaged(u64),
+
+    #[error("Column {column} in the file {file} is damaged")]
+    DamagedColumn { column: String, file: String },
+
+    #[error("The file {0} is missing")]
+    MissingFile(String),
 
     #[error("An earlier save failed, so nothing more can be saved. Quit and open it again")]
     SaveFailedBefore,

@@ -59,6 +59,18 @@ pub enum Comparison {
 }
 
 impl Expression {
+    /// Marks the columns that this expression reads.
+    pub fn mark_columns(&self, needed: &mut [bool]) {
+        match self {
+            Expression::Constant(_) => {}
+            Expression::Column(position) => needed[*position] = true,
+            Expression::Math { left, right, .. } => {
+                left.mark_columns(needed);
+                right.mark_columns(needed);
+            }
+        }
+    }
+
     pub fn value(&self, row: &[Value]) -> Result<Value, Error> {
         match self {
             Expression::Constant(value) => Ok(value.clone()),
@@ -96,6 +108,22 @@ fn calculate(left: &Value, operator: Operator, right: &Value) -> Result<Value, E
 }
 
 impl Condition {
+    pub fn mark_columns(&self, needed: &mut [bool]) {
+        match self {
+            Condition::Compare { left, right, .. } => {
+                left.mark_columns(needed);
+                right.mark_columns(needed);
+            }
+            Condition::IsNull(expression) => expression.mark_columns(needed),
+            Condition::Not(condition) => condition.mark_columns(needed),
+            Condition::And(parts) | Condition::Or(parts) => {
+                for part in parts {
+                    part.mark_columns(needed);
+                }
+            }
+        }
+    }
+
     /// `None` means unknown, which is what a comparison with NULL gives.
     pub fn check(&self, row: &[Value]) -> Result<Option<bool>, Error> {
         match self {

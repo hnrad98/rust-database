@@ -1,6 +1,7 @@
 use jiff::civil::Date;
 
 use crate::bytes::{Reader, write_count, write_text};
+use crate::column_file::{Block, ColumnFile, Piece};
 use crate::decimal::Decimal;
 use crate::table::Column;
 use crate::value::{DataType, Value};
@@ -15,6 +16,11 @@ pub enum Change {
     AddRows {
         table: String,
         rows: Vec<Vec<Value>>,
+    },
+    /// The rows are in the file already. This only says that they count.
+    AddFile {
+        table: String,
+        file: ColumnFile,
     },
 }
 
@@ -38,6 +44,11 @@ impl Change {
                 for row in rows {
                     write_row(&mut bytes, row);
                 }
+            }
+            Change::AddFile { table, file } => {
+                bytes.push(3);
+                write_text(&mut bytes, table);
+                write_file(&mut bytes, file);
             }
         }
         bytes
@@ -66,6 +77,10 @@ impl Change {
                 }
                 Change::AddRows { table, rows }
             }
+            3 => Change::AddFile {
+                table: reader.text()?,
+                file: read_file(&mut reader)?,
+            },
             _ => return None,
         };
         if !reader.is_empty() {
@@ -156,6 +171,38 @@ fn read_value(reader: &mut Reader) -> Option<Value> {
     }
 }
 
+fn write_file(bytes: &mut Vec<u8>, file: &ColumnFile) {
+    write_text(bytes, &file.name);
+    write_count(bytes, file.blocks.len());
+    for block in &file.blocks {
+        write_count(bytes, block.rows);
+        write_count(bytes, block.pieces.len());
+        for piece in &block.pieces {
+            bytes.extend(piece.position.to_le_bytes());
+            write_count(bytes, piece.length);
+            bytes.extend(piece.checksum.to_le_bytes());
+        }
+    }
+}
+
+fn read_file(reader: &mut Reader) -> Option<ColumnFile> {
+    let name = reader.text()?;
+    let mut blocks = Vec::new();
+    for _ in 0..reader.count()? {
+        let rows = reader.count()?;
+        let mut pieces = Vec::new();
+        for _ in 0..reader.count()? {
+            pieces.push(Piece {
+                position: reader.u64()?,
+                length: reader.count()?,
+                checksum: reader.u32()?,
+            });
+        }
+        blocks.push(Block { rows, pieces });
+    }
+    Some(ColumnFile { name, blocks })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +238,20 @@ mod tests {
             Change::AddRows {
                 table: "sales".to_string(),
                 rows: vec![row, vec![Value::Null; 4]],
+            },
+            Change::AddFile {
+                table: "sales".to_string(),
+                file: ColumnFile {
+                    name: "7.columns".to_string(),
+                    blocks: vec![Block {
+                        rows: 3,
+                        pieces: vec![Piece {
+                            position: 0,
+                            length: 12,
+                            checksum: 34,
+                        }],
+                    }],
+                },
             },
         ]
     }
