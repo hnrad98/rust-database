@@ -7,8 +7,8 @@ use std::path::Path;
 
 use pretend_disk::PretendDisk;
 use rust_database::database::{Answer, Database};
-use rust_database::disk::Folder;
 use rust_database::error::Error;
+use rust_database::folder::Folder;
 use rust_database::statement;
 use rust_database::value::Value;
 

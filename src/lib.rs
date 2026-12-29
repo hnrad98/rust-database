@@ -5,18 +5,22 @@ pub mod column_file;
 pub mod condition;
 pub mod database;
 pub mod decimal;
+#[cfg(unix)]
 pub mod disk;
 pub mod error;
 pub mod expression;
+pub mod folder;
 pub mod grid;
 pub mod group;
 pub mod load;
 pub mod log;
+pub mod memory;
 pub mod numbers;
 pub mod pack;
 pub mod question;
 pub mod select;
 pub mod series;
+#[cfg(unix)]
 pub mod shell;
 pub mod statement;
 pub mod table;

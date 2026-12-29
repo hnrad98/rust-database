@@ -51,6 +51,21 @@ rust-database data/shop < bench/lineitem.sql
 rust-database data/shop
 ```
 
+## In a browser
+
+The folder `web` has a page that runs the same database in your browser, with 600,572 made-up sales to ask about. Besides Rust and uv it needs [Node](https://nodejs.org).
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.131
+cd web
+npm install
+npm run sales
+npm run engine
+npm run build
+npm run preview
+```
+
 ## What it knows
 
 - `CREATE TABLE`, `INSERT` and `COPY ... FROM` a CSV file

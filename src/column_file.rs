@@ -5,8 +5,8 @@
 use std::io::ErrorKind;
 
 use crate::batch::Batch;
-use crate::disk::Folder;
 use crate::error::Error;
+use crate::folder::Folder;
 use crate::pack::{pack, unpack};
 use crate::series::Series;
 use crate::table::Column;

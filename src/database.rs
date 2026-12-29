@@ -4,8 +4,8 @@ use sqlparser::ast;
 
 use crate::change::Change;
 use crate::column_file::{self, BLOCK_ROWS, ColumnFile};
-use crate::disk::Folder;
 use crate::error::Error;
+use crate::folder::Folder;
 use crate::load::{self, Load};
 use crate::log::{self, Log};
 use crate::select::Output;

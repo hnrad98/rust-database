@@ -1,0 +1,7 @@
+node_modules
+dist
+
+# Made by `npm run engine` and `npm run sales`
+/engine/target
+/public/sales
+/src/engine

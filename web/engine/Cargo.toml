@@ -1,0 +1,20 @@
+[package]
+name = "engine"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+rust-database = { path = "../.." }
+wasm-bindgen = "=0.2.131"
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+
+# It isn't part of the program in the folder above.
+[workspace]

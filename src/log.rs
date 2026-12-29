@@ -12,8 +12,8 @@
 use crate::bytes::Reader;
 use crate::change::Change;
 use crate::column_file;
-use crate::disk::{DiskFile, Folder};
 use crate::error::Error;
+use crate::folder::{DiskFile, Folder};
 
 const NAME: &str = "changes.log";
 /// The next log, until it's finished and takes the place of the old one.

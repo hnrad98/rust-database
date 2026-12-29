@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use rust_database::disk::{DiskFile, Folder};
+use rust_database::folder::{DiskFile, Folder};
 
 const SECTOR: usize = 512;
 

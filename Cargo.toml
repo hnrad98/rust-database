@@ -13,9 +13,12 @@ csv = "1.4.0"
 foldhash = "0.2.0"
 jiff = "1.1.1"
 rayon = "1.12.0"
-rustyline = "19.0.0"
 sqlparser = "0.64.0"
 thiserror = "2.0.24"
+
+# The prompt needs a real terminal.
+[target.'cfg(unix)'.dependencies]
+rustyline = "19.0.0"
 
 [dev-dependencies]
 fastrand = "2.5.0"
