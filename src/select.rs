@@ -3,13 +3,13 @@ use std::cmp::Ordering;
 use rayon::prelude::*;
 
 use crate::batch::Batch;
-use crate::column_file::{Block, ColumnFile};
 use crate::condition::Condition;
 use crate::error::Error;
 use crate::expression::Expression;
 use crate::folder::Folder;
 use crate::group::{Grouping, SourceGroups};
 use crate::series::Series;
+use crate::source::Source;
 use crate::table::{Column, Table};
 use crate::value::Value;
 
@@ -49,13 +49,6 @@ pub struct Order {
     pub descending: bool,
 }
 
-/// Something that gives a batch of rows.
-enum Source<'a> {
-    Block(&'a ColumnFile, &'a Block),
-    /// The rows that are only in the log so far.
-    Recent,
-}
-
 /// A part of the answer, from one batch.
 struct Part {
     /// Where each row was found: the source, and the row or group there.
@@ -68,20 +61,9 @@ struct Part {
 impl Select {
     pub fn run(&self, table: &Table, folder: &dyn Folder) -> Result<Vec<Vec<Value>>, Error> {
         let needed = self.needed_columns(table);
-        let mut sources = Vec::new();
-        for (file, block) in table.blocks() {
-            if self.condition.as_ref().is_none_or(|c| c.is_possible(block)) {
-                sources.push(Source::Block(file, block));
-            }
-        }
-        sources.push(Source::Recent);
-        let read = |source: &Source| match source {
-            Source::Block(file, block) => file.read_block(folder, block, table.columns(), &needed),
-            Source::Recent => {
-                let rows = table.recent_rows();
-                Ok(Batch::from_rows(rows, table.columns(), &needed))
-            }
-        };
+        let mut sources = Source::all(table);
+        sources.retain(|source| source.is_possible(self.condition.as_ref()));
+        let read = |source: &Source| source.read(folder, &needed);
 
         let parts = match &self.grouping {
             Some(grouping) => self.look_at_groups(grouping, &sources, read)?,
@@ -113,7 +95,8 @@ impl Select {
                 .map(|(number, source)| {
                     let batch = read(source)?;
                     let place = |row| (parts.len() + number, row);
-                    self.part(&batch, self.wanted_rows(&batch)?, place)
+                    let rows = source.wanted_rows(&batch, self.condition.as_ref())?;
+                    self.part(&batch, rows, place)
                 })
                 .collect();
             for result in results {
@@ -137,14 +120,15 @@ impl Select {
         let results: Vec<_> = sources
             .par_iter()
             .map(|source| {
-                if let Source::Block(_, block) = source
-                    && self.condition.is_none()
+                if self.condition.is_none()
+                    && let Some(block) = source.whole_block()
                     && let Some(groups) = SourceGroups::from_log(grouping, block)
                 {
                     return Ok(groups);
                 }
                 let batch = read(source)?;
-                SourceGroups::new(grouping, &batch, &self.wanted_rows(&batch)?)
+                let rows = source.wanted_rows(&batch, self.condition.as_ref())?;
+                SourceGroups::new(grouping, &batch, &rows)
             })
             .collect();
         let all: Vec<SourceGroups> = results.into_iter().collect::<Result<_, Error>>()?;
@@ -203,15 +187,6 @@ impl Select {
     fn has_enough(&self, parts: &[Part]) -> bool {
         let rows: usize = parts.iter().map(|part| part.places.len()).sum();
         self.order.is_empty() && self.limit.is_some_and(|limit| rows >= limit)
-    }
-
-    /// The rows of the batch for which the condition is true.
-    fn wanted_rows(&self, batch: &Batch) -> Result<Vec<usize>, Error> {
-        let rows: Vec<usize> = (0..batch.rows).collect();
-        match &self.condition {
-            Some(condition) => condition.filter(batch, &rows),
-            None => Ok(rows),
-        }
     }
 
     fn part(

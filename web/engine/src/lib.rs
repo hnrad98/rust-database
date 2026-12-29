@@ -1,6 +1,7 @@
 //! The database for a web page. SQL goes in, and a table with text comes out.
 
 use rust_database::database::{self, Database};
+use rust_database::grid::count;
 use rust_database::memory::MemoryFolder;
 use rust_database::statement;
 use wasm_bindgen::prelude::*;
@@ -95,8 +96,13 @@ impl From<database::Answer> for Answer {
                 found.message = Some(format!("Created table {table}"));
             }
             database::Answer::Added { table, rows } => {
-                let ending = if rows == 1 { "" } else { "s" };
-                found.message = Some(format!("Added {rows} row{ending} to {table}"));
+                found.message = Some(format!("Added {} to {table}", count(rows, "row")));
+            }
+            database::Answer::Deleted { table, rows } => {
+                found.message = Some(format!("Deleted {} from {table}", count(rows, "row")));
+            }
+            database::Answer::Changed { table, rows } => {
+                found.message = Some(format!("Changed {} in {table}", count(rows, "row")));
             }
             database::Answer::Rows { outputs, rows } => {
                 found.rows = rows.len();

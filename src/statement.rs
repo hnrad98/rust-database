@@ -8,6 +8,7 @@ use sqlparser::tokenizer::{Token, Tokenizer};
 use crate::change::Change;
 use crate::database::Database;
 use crate::decimal::MAX_PRECISION;
+use crate::edit::{self, Delete};
 use crate::error::Error;
 use crate::load::Load;
 use crate::question;
@@ -20,6 +21,9 @@ use crate::value::{DataType, Value};
 pub enum Statement {
     Change(Change),
     Load(Load),
+    Delete(Delete),
+    /// The question gives the new rows.
+    Update(Select),
     Select(Select),
 }
 
@@ -54,6 +58,8 @@ pub fn check(statement: &ast::Statement, database: &Database) -> Result<Statemen
     match statement {
         ast::Statement::CreateTable(create) => Ok(Statement::Change(create_table(create)?)),
         ast::Statement::Insert(insert) => Ok(Statement::Change(add_rows(insert, database)?)),
+        ast::Statement::Delete(delete) => Ok(Statement::Delete(edit::delete(delete, database)?)),
+        ast::Statement::Update(update) => Ok(Statement::Update(edit::update(update, database)?)),
         ast::Statement::Copy { .. } => Ok(Statement::Load(load(statement)?)),
         ast::Statement::Query(query) => Ok(Statement::Select(question::select(query, database)?)),
         _ => Err(Error::Unsupported(statement.to_string())),
@@ -154,19 +160,24 @@ fn positions(
     let mut positions = Vec::new();
     for column in columns {
         let name = plain_name(column)?;
-        let position = table.columns().iter().position(|known| known.name == name);
-        let Some(position) = position else {
-            return Err(Error::NoColumn {
-                column: name,
-                table: table_name.to_string(),
-            });
-        };
+        let position = position(&name, table_name, table)?;
         if positions.contains(&position) {
             return Err(Error::ColumnTwice(name));
         }
         positions.push(position);
     }
     Ok(positions)
+}
+
+pub fn position(column: &str, table_name: &str, table: &Table) -> Result<usize, Error> {
+    let position = table
+        .columns()
+        .iter()
+        .position(|known| known.name == column);
+    position.ok_or_else(|| Error::NoColumn {
+        column: column.to_string(),
+        table: table_name.to_string(),
+    })
 }
 
 /// Columns that aren't mentioned stay NULL.
@@ -188,11 +199,7 @@ fn read_row(
     let mut row = vec![Value::Null; table.columns().len()];
     for (expr, position) in written.iter().zip(positions) {
         let value = translate::expression(expr, scope)?.expression.value()?;
-        let column = &table.columns()[*position];
-        let Some(converted) = value.clone().convert(column.data_type) else {
-            return Err(table.wrong_value(column, &value.to_string()));
-        };
-        row[*position] = converted;
+        row[*position] = table.convert(value, *position)?;
     }
     Ok(row)
 }
@@ -232,6 +239,17 @@ fn load(statement: &ast::Statement) -> Result<Load, Error> {
         path: filename.into(),
         header,
     })
+}
+
+/// The name after FROM. Two tables, or something else than a table, are refused.
+pub fn only_table(from: &[ast::TableWithJoins]) -> Result<&ast::ObjectName, Error> {
+    match from {
+        [from] => match &from.relation {
+            ast::TableFactor::Table { name, .. } => Ok(name),
+            _ => Err(Error::OneTable),
+        },
+        _ => Err(Error::OneTable),
+    }
 }
 
 /// Only plain names. `shop.sales` is refused.

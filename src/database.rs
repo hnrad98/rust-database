@@ -1,23 +1,37 @@
 use std::collections::BTreeMap;
+use std::mem;
 
 use sqlparser::ast;
 
 use crate::change::Change;
 use crate::column_file::{self, BLOCK_ROWS, ColumnFile};
+use crate::edit::Delete;
 use crate::error::Error;
 use crate::folder::Folder;
 use crate::load::{self, Load};
 use crate::log::{self, Log};
-use crate::select::Output;
+use crate::select::{Output, Select};
+use crate::source;
 use crate::statement::{self, Statement};
-use crate::table::Table;
+use crate::table::{Stored, Table};
 use crate::value::Value;
+
+/// How many bytes the log may be too long, for each row in a block. That's 16 MB.
+const SPARE_LOG: usize = 256;
 
 /// What a statement gives back when it worked.
 #[derive(Debug)]
 pub enum Answer {
     Created(String),
     Added {
+        table: String,
+        rows: usize,
+    },
+    Deleted {
+        table: String,
+        rows: usize,
+    },
+    Changed {
         table: String,
         rows: usize,
     },
@@ -66,11 +80,12 @@ impl Database {
     fn check_files(&mut self) -> Result<(), Error> {
         let names = self.folder.names()?;
         let mut in_log = Vec::new();
-        for file in self.tables.values().flat_map(Table::files) {
-            if !names.contains(&file.name) {
-                return Err(Error::MissingFile(file.name.clone()));
+        for stored in self.tables.values().flat_map(Table::files) {
+            let name = &stored.file.name;
+            if !names.contains(name) {
+                return Err(Error::MissingFile(name.clone()));
             }
-            in_log.push(&file.name);
+            in_log.push(name);
         }
         for name in &names {
             let number = column_file::number(name);
@@ -89,9 +104,15 @@ impl Database {
     }
 
     pub fn run(&mut self, statement: &ast::Statement) -> Result<Answer, Error> {
-        let change = match statement::check(statement, self)? {
+        let statement = statement::check(statement, self)?;
+        if !matches!(statement, Statement::Select(_)) {
+            self.tidy()?;
+        }
+        let change = match statement {
             Statement::Change(change) => change,
             Statement::Load(load) => self.load(&load)?,
+            Statement::Delete(delete) => self.delete(delete)?,
+            Statement::Update(new_rows) => self.update(new_rows)?,
             Statement::Select(select) => {
                 let rows = select.run(self.table(&select.table)?, &*self.folder)?;
                 return Ok(Answer::Rows {
@@ -110,6 +131,14 @@ impl Database {
             Change::AddFile { table, file } => Answer::Added {
                 table: table.clone(),
                 rows: file.row_count(),
+            },
+            Change::DeleteRows { table, places } => Answer::Deleted {
+                table: table.clone(),
+                rows: places.len(),
+            },
+            Change::UpdateRows { table, places, .. } => Answer::Changed {
+                table: table.clone(),
+                rows: places.len(),
             },
         };
         self.change(change)?;
@@ -153,19 +182,93 @@ impl Database {
         })
     }
 
+    fn delete(&self, delete: Delete) -> Result<Change, Error> {
+        let table = self.table(&delete.table)?;
+        let places = source::find(table, &*self.folder, delete.condition.as_ref())?;
+        Ok(Change::DeleteRows {
+            table: delete.table,
+            places,
+        })
+    }
+
+    fn update(&self, select: Select) -> Result<Change, Error> {
+        let table = self.table(&select.table)?;
+        let places = source::find(table, &*self.folder, select.condition.as_ref())?;
+        // Both go through the table from start to end, so they're in the same order.
+        let mut rows = select.run(table, &*self.folder)?;
+        for row in &mut rows {
+            for (position, value) in row.iter_mut().enumerate() {
+                *value = table.convert(mem::replace(value, Value::Null), position)?;
+            }
+        }
+        Ok(Change::UpdateRows {
+            table: select.table,
+            places,
+            rows,
+        })
+    }
+
     /// When a table has a full block of recent rows, they move from the log to a column
     /// file. This happens before a change, so if it fails, the change isn't made either.
     fn move_rows(&mut self) -> Result<(), Error> {
-        let mut tables = self.tables.values_mut();
-        let Some(table) = tables.find(|table| table.recent_rows().len() >= self.block_rows) else {
+        let mut tables = self.tables.iter();
+        let full = tables.find(|(_, table)| table.recent_rows().len() >= self.block_rows);
+        let Some((table_name, table)) = full else {
+            if self.log.is_too_long(self.block_rows * SPARE_LOG) {
+                self.log.replace(&*self.folder, &self.all_changes())?;
+            }
             return Ok(());
         };
         let name = column_file::name(self.next_file);
         self.next_file += 1;
         let rows = table.recent_rows().iter().cloned().map(Ok);
         let file = ColumnFile::write(&*self.folder, &name, table.columns(), self.block_rows, rows)?;
-        table.move_rows_to(file);
-        self.log.replace(&*self.folder, &self.all_changes())
+        let mut moved = table.clone();
+        moved.move_rows_to(file);
+        self.replace_table(table_name.clone(), moved)
+    }
+
+    /// When more than half of a file's rows are deleted, the others move to a new file, and
+    /// the space is free again. A place means something else after this, so it can't happen
+    /// between finding rows and deleting them.
+    fn tidy(&mut self) -> Result<(), Error> {
+        let found = self.tables.iter().find_map(|(name, table)| {
+            let mut files = table.files().iter();
+            let number = files.position(Stored::is_mostly_deleted)?;
+            Some((name, table, number))
+        });
+        let Some((table_name, table, number)) = found else {
+            return Ok(());
+        };
+        let old = &table.files()[number];
+        let columns = table.columns();
+        let mut new = None;
+        if old.row_count() > 0 {
+            let name = column_file::name(self.next_file);
+            self.next_file += 1;
+            let rows = source::rows_of_file(old, columns, &*self.folder);
+            let file = ColumnFile::write(&*self.folder, &name, columns, self.block_rows, rows)?;
+            new = Some(file);
+        }
+
+        let old_name = old.file.name.clone();
+        let mut tidied = table.clone();
+        tidied.replace_file(number, new);
+        self.replace_table(table_name.clone(), tidied)?;
+        // If this fails, the next opening removes it.
+        let _ = self.folder.remove(&old_name);
+        Ok(())
+    }
+
+    /// Takes a table with the same rows in other places, and starts a new log for it.
+    fn replace_table(&mut self, name: String, table: Table) -> Result<(), Error> {
+        let old = self.tables.insert(name.clone(), table);
+        let result = self.log.replace(&*self.folder, &self.all_changes());
+        if result.is_err() {
+            // The log on disk still has the old places, so we must keep them too.
+            self.tables.extend(old.map(|table| (name, table)));
+        }
+        result
     }
 
     /// The shortest list of changes that makes this database.
@@ -176,10 +279,17 @@ impl Database {
                 name: name.clone(),
                 columns: table.columns().to_vec(),
             });
-            for file in table.files() {
+            for stored in table.files() {
                 changes.push(Change::AddFile {
                     table: name.clone(),
-                    file: file.clone(),
+                    file: stored.file.clone(),
+                });
+            }
+            let places = table.deleted();
+            if !places.is_empty() {
+                changes.push(Change::DeleteRows {
+                    table: name.clone(),
+                    places,
                 });
             }
             if !table.recent_rows().is_empty() {
@@ -200,13 +310,13 @@ impl Database {
                 }
                 Table::new(name.clone(), columns.clone())?;
             }
-            Change::AddRows { table, rows } => {
+            Change::AddRows { table, rows } | Change::UpdateRows { table, rows, .. } => {
                 let table = self.table(table)?;
                 for row in rows {
                     table.check_row(row)?;
                 }
             }
-            Change::AddFile { table, .. } => {
+            Change::AddFile { table, .. } | Change::DeleteRows { table, .. } => {
                 self.table(table)?;
             }
         }
@@ -221,6 +331,16 @@ impl Database {
             }
             Change::AddRows { table, rows } => self.table_mut(table)?.push_rows(rows),
             Change::AddFile { table, file } => self.table_mut(table)?.push_file(file),
+            Change::DeleteRows { table, places } => self.table_mut(table)?.delete_rows(&places),
+            Change::UpdateRows {
+                table,
+                places,
+                rows,
+            } => {
+                let table = self.table_mut(table)?;
+                table.delete_rows(&places);
+                table.push_rows(rows);
+            }
         }
         Ok(())
     }

@@ -1,0 +1,75 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement count 4
+COPY sales FROM 'tests/data/sales.csv' (HEADER)
+
+statement count 3
+INSERT INTO sales VALUES (5, 'fig', 1, NULL), (6, 'plum', 3, NULL), (7, 'fig', NULL, '2026-12-07')
+
+# One row that's in a file, and one that's only in the log.
+statement count 1
+DELETE FROM sales WHERE id = 2
+
+statement count 1
+DELETE FROM sales WHERE item = 'plum'
+
+query ?
+SELECT id FROM sales ORDER BY id
+----
+1
+3
+4
+5
+7
+
+# The log knows these for whole blocks, and this isn't one any more.
+query ???
+SELECT count(*), min(id), max(id) FROM sales
+----
+5 1 7
+
+statement count 0
+DELETE FROM sales WHERE id = 2
+
+# Unknown isn't true, so rows without a price stay.
+statement count 2
+DELETE FROM sales WHERE price < 2
+
+query ??
+SELECT id, price FROM sales ORDER BY id
+----
+1 2.50
+4 7.00
+7 NULL
+
+statement error No column "prise" in table sales
+DELETE FROM sales WHERE prise = 1
+
+statement error No table "sale"
+DELETE FROM sale
+
+statement error Name one table after FROM
+DELETE FROM sales, other WHERE id = 1
+
+statement error Part of this isn't supported
+DELETE FROM sales WHERE id = 1 RETURNING id
+
+statement error can't go here
+DELETE FROM sales WHERE count(*) > 1
+
+statement count 3
+DELETE FROM sales
+
+query ??
+SELECT count(*), max(id) FROM sales
+----
+0 NULL
+
+statement count 1
+INSERT INTO sales VALUES (1, 'apple', 2.5, NULL)
+
+query ??
+SELECT id, item FROM sales
+----
+1 apple

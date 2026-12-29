@@ -279,12 +279,6 @@ INSERT INTO shop.sales (id) VALUES (2)
 # Everything else
 
 statement error
-UPDATE sales SET id = 2
-
-statement error
-DELETE FROM sales
-
-statement error
 DROP TABLE sales
 
 statement error

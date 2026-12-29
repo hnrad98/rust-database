@@ -2,6 +2,7 @@
 
 mod pretend_disk;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -163,6 +164,152 @@ fn no_confirmed_row_is_lost_in_10_000_power_cuts() {
     assert!(removed > 500);
     assert!(unconfirmed > 100);
     assert!(leftovers > 1000);
+}
+
+/// Changes random rows, and makes the same change to `rows`, which has the id of each row
+/// and how often it was changed.
+fn change(
+    database: &mut Database,
+    rows: &mut BTreeMap<i64, i64>,
+    random: &mut fastrand::Rng,
+) -> Result<Answer, Error> {
+    let next = rows.last_key_value().map_or(0, |(id, _)| id + 1);
+    let from = random.i64(0..=next);
+    let to = from + random.i64(0..6);
+    let sql = match random.u8(0..4) {
+        0 | 1 => {
+            let new = next..next + random.i64(1..4);
+            rows.extend(new.clone().map(|id| (id, 0)));
+            let values: Vec<_> = new.map(|id| format!("({id}, 0)")).collect();
+            format!("INSERT INTO sales VALUES {}", values.join(", "))
+        }
+        2 => {
+            rows.range_mut(from..=to).for_each(|(_, count)| *count += 1);
+            format!("UPDATE sales SET changed = changed + 1 WHERE id BETWEEN {from} AND {to}")
+        }
+        _ => {
+            rows.retain(|id, _| !(from..=to).contains(id));
+            format!("DELETE FROM sales WHERE id BETWEEN {from} AND {to}")
+        }
+    };
+    run(database, &sql)
+}
+
+fn changed_rows(database: &mut Database) -> BTreeMap<i64, i64> {
+    let answer = run(database, "SELECT id, changed FROM sales");
+    let Ok(Answer::Rows { rows, .. }) = answer else {
+        panic!("{answer:?}");
+    };
+    let mut found = BTreeMap::new();
+    for row in &rows {
+        let [Value::Int(id), Value::Int(changed)] = row[..] else {
+            panic!("{row:?}");
+        };
+        assert_eq!(found.insert(id, changed), None, "row {id} is there twice");
+    }
+    found
+}
+
+#[test]
+fn no_confirmed_change_is_lost_in_10_000_power_cuts() {
+    let mut random = fastrand::Rng::with_seed(4);
+    let mut unconfirmed = 0;
+    let mut smaller = 0;
+    for seed in 0..1000 {
+        let disk = PretendDisk::new(seed);
+        let sql = "CREATE TABLE sales (id INT, changed INT)";
+        run(&mut open(&disk).unwrap(), sql).unwrap();
+        let mut rows = BTreeMap::new();
+
+        for _ in 0..10 {
+            let in_files_before = rows_in_files(&disk);
+            disk.cut_power_after(random.usize(0..80));
+            let mut one_more = rows.clone();
+            if let Ok(mut database) = open(&disk) {
+                let error = loop {
+                    match change(&mut database, &mut one_more, &mut random) {
+                        Ok(_) => rows = one_more.clone(),
+                        Err(error) => break error,
+                    }
+                };
+                assert!(matches!(error, Error::Disk(_)), "{error}");
+            }
+            disk.cut_power();
+
+            // The last change may be saved without the database getting to say so. Then all
+            // of it is there.
+            let found = changed_rows(&mut open(&disk).expect("a power cut isn't damage"));
+            assert!(
+                found == rows || found == one_more,
+                "{rows:?} or {one_more:?}, {found:?} found"
+            );
+            unconfirmed += (found != rows) as usize;
+            rows = found;
+            smaller += (rows_in_files(&disk) < in_files_before) as usize;
+        }
+    }
+    println!(
+        "{unconfirmed} changes saved but not confirmed, {smaller} times the files got smaller"
+    );
+    assert!(unconfirmed > 100);
+    assert!(smaller > 100);
+}
+
+/// A disk can fail without the power going out, for example because it's full. Then the
+/// database goes on with what it has.
+#[test]
+fn a_failing_disk_loses_no_confirmed_change() {
+    let mut random = fastrand::Rng::with_seed(5);
+    let mut went_on = 0;
+    for seed in 0..2000 {
+        let disk = PretendDisk::new(seed);
+        let mut database = open(&disk).unwrap();
+        run(&mut database, "CREATE TABLE sales (id INT, changed INT)").unwrap();
+        let mut rows = BTreeMap::new();
+        for _ in 0..random.usize(5..15) {
+            change(&mut database, &mut rows, &mut random).unwrap();
+        }
+
+        disk.cut_power_after(random.usize(0..20));
+        let mut one_more = rows.clone();
+        while change(&mut database, &mut one_more, &mut random).is_ok() {
+            rows = one_more.clone();
+        }
+        disk.keep_power();
+        for _ in 0..5 {
+            assert_eq!(changed_rows(&mut database), rows);
+            let mut after = rows.clone();
+            match change(&mut database, &mut after, &mut random) {
+                Ok(_) => (rows, one_more) = (after.clone(), after),
+                Err(error) => assert_eq!(error, Error::SaveFailedBefore),
+            }
+            went_on += (rows == one_more) as usize;
+        }
+        drop(database);
+        let found = changed_rows(&mut open(&disk).unwrap());
+        assert!(found == rows || found == one_more);
+    }
+    println!("{went_on} changes after a failure");
+    assert!(went_on > 1000);
+}
+
+#[test]
+fn changing_one_row_again_and_again_takes_no_more_space() {
+    let disk = PretendDisk::new(0);
+    let mut database = open(&disk).unwrap();
+    create(&mut database, "sales").unwrap();
+    insert(&mut database, "sales", 0, 1).unwrap();
+    for _ in 0..500 {
+        run(&mut database, "UPDATE sales SET item = 'fig'").unwrap();
+    }
+    assert!(disk.length("changes.log") < 2000);
+}
+
+/// Also counts the deleted ones that are still there.
+fn rows_in_files(disk: &PretendDisk) -> usize {
+    let database = open(disk).unwrap();
+    let files = database.table("sales").unwrap().files();
+    files.iter().map(|stored| stored.file.row_count()).sum()
 }
 
 /// The first steps of a database, before anything is in it.

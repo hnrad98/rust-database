@@ -13,6 +13,8 @@ const HELP: &str = "\
 CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE);
 INSERT INTO sales VALUES (1, 'apple', 2.50, '2026-12-01');
 COPY sales FROM 'sales.csv' (HEADER);
+UPDATE sales SET price = 2.75, sold = NULL WHERE id = 1;
+DELETE FROM sales WHERE id = 1;
 SELECT item, price * 2 AS double FROM sales WHERE price > 2 ORDER BY item LIMIT 10;
 SELECT item, count(*), sum(price) FROM sales GROUP BY item;
 
@@ -71,6 +73,12 @@ fn run(database: &mut Database, sql: &str) -> Result<(), Error> {
             Answer::Created(table) => println!("Created table {table}"),
             Answer::Added { table, rows } => {
                 println!("Added {} to {table}", grid::count(rows, "row"));
+            }
+            Answer::Deleted { table, rows } => {
+                println!("Deleted {} from {table}", grid::count(rows, "row"));
+            }
+            Answer::Changed { table, rows } => {
+                println!("Changed {} in {table}", grid::count(rows, "row"));
             }
             Answer::Rows { outputs, rows } => {
                 println!("{}", grid::answer(&outputs, &rows, start.elapsed()));

@@ -22,6 +22,17 @@ pub enum Change {
         table: String,
         file: ColumnFile,
     },
+    /// A place says how many rows were before this one, when the change was made.
+    DeleteRows {
+        table: String,
+        places: Vec<usize>,
+    },
+    /// These rows go, and the new ones come at the end of the table.
+    UpdateRows {
+        table: String,
+        places: Vec<usize>,
+        rows: Vec<Vec<Value>>,
+    },
 }
 
 impl Change {
@@ -40,15 +51,27 @@ impl Change {
             Change::AddRows { table, rows } => {
                 bytes.push(2);
                 write_text(&mut bytes, table);
-                write_count(&mut bytes, rows.len());
-                for row in rows {
-                    write_row(&mut bytes, row);
-                }
+                write_rows(&mut bytes, rows);
             }
             Change::AddFile { table, file } => {
                 bytes.push(3);
                 write_text(&mut bytes, table);
                 write_file(&mut bytes, file);
+            }
+            Change::DeleteRows { table, places } => {
+                bytes.push(4);
+                write_text(&mut bytes, table);
+                write_places(&mut bytes, places);
+            }
+            Change::UpdateRows {
+                table,
+                places,
+                rows,
+            } => {
+                bytes.push(5);
+                write_text(&mut bytes, table);
+                write_places(&mut bytes, places);
+                write_rows(&mut bytes, rows);
             }
         }
         bytes
@@ -69,17 +92,22 @@ impl Change {
                 }
                 Change::CreateTable { name, columns }
             }
-            2 => {
-                let table = reader.text()?;
-                let mut rows = Vec::new();
-                for _ in 0..reader.count()? {
-                    rows.push(read_row(&mut reader)?);
-                }
-                Change::AddRows { table, rows }
-            }
+            2 => Change::AddRows {
+                table: reader.text()?,
+                rows: read_rows(&mut reader)?,
+            },
             3 => Change::AddFile {
                 table: reader.text()?,
                 file: read_file(&mut reader)?,
+            },
+            4 => Change::DeleteRows {
+                table: reader.text()?,
+                places: read_places(&mut reader)?,
+            },
+            5 => Change::UpdateRows {
+                table: reader.text()?,
+                places: read_places(&mut reader)?,
+                rows: read_rows(&mut reader)?,
             },
             _ => return None,
         };
@@ -112,19 +140,26 @@ fn read_type(reader: &mut Reader) -> Option<DataType> {
     }
 }
 
-fn write_row(bytes: &mut Vec<u8>, row: &[Value]) {
-    write_count(bytes, row.len());
-    for value in row {
-        write_value(bytes, value);
+fn write_rows(bytes: &mut Vec<u8>, rows: &[Vec<Value>]) {
+    write_count(bytes, rows.len());
+    for row in rows {
+        write_count(bytes, row.len());
+        for value in row {
+            write_value(bytes, value);
+        }
     }
 }
 
-fn read_row(reader: &mut Reader) -> Option<Vec<Value>> {
-    let mut row = Vec::new();
+fn read_rows(reader: &mut Reader) -> Option<Vec<Vec<Value>>> {
+    let mut rows = Vec::new();
     for _ in 0..reader.count()? {
-        row.push(read_value(reader)?);
+        let mut row = Vec::new();
+        for _ in 0..reader.count()? {
+            row.push(read_value(reader)?);
+        }
+        rows.push(row);
     }
-    Some(row)
+    Some(rows)
 }
 
 fn write_value(bytes: &mut Vec<u8>, value: &Value) {
@@ -169,6 +204,21 @@ fn read_value(reader: &mut Reader) -> Option<Value> {
         4 => Some(Value::Text(reader.text()?)),
         _ => None,
     }
+}
+
+fn write_places(bytes: &mut Vec<u8>, places: &[usize]) {
+    write_count(bytes, places.len());
+    for place in places {
+        write_count(bytes, *place);
+    }
+}
+
+fn read_places(reader: &mut Reader) -> Option<Vec<usize>> {
+    let mut places = Vec::new();
+    for _ in 0..reader.count()? {
+        places.push(reader.count()?);
+    }
+    Some(places)
 }
 
 fn write_file(bytes: &mut Vec<u8>, file: &ColumnFile) {
@@ -241,7 +291,7 @@ mod tests {
             },
             Change::AddRows {
                 table: "sales".to_string(),
-                rows: vec![row, vec![Value::Null; 4]],
+                rows: vec![row.clone(), vec![Value::Null; 4]],
             },
             Change::AddFile {
                 table: "sales".to_string(),
@@ -258,6 +308,15 @@ mod tests {
                         }],
                     }],
                 },
+            },
+            Change::DeleteRows {
+                table: "sales".to_string(),
+                places: vec![0, 7, 70_000],
+            },
+            Change::UpdateRows {
+                table: "sales".to_string(),
+                places: vec![3],
+                rows: vec![row],
             },
         ]
     }

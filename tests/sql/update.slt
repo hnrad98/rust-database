@@ -1,0 +1,77 @@
+statement ok
+CREATE TABLE sales (id INT, item TEXT, price DECIMAL(10,2), sold DATE)
+
+statement count 4
+COPY sales FROM 'tests/data/sales.csv' (HEADER)
+
+statement count 2
+INSERT INTO sales VALUES (5, 'fig', 1, NULL), (6, 'plum', 3, NULL)
+
+statement count 1
+UPDATE sales SET price = 2.75, sold = '2026-12-24' WHERE id = 2
+
+statement count 1
+UPDATE sales SET item = 'plums' WHERE id = 6
+
+query ????
+SELECT * FROM sales WHERE id = 2 OR id > 4 ORDER BY id
+----
+2 pear, green 2.75 2026-12-24
+5 fig 1.00 NULL
+6 plums 3.00 NULL
+
+# Every new value comes from the old row, so two columns can change places.
+statement ok
+CREATE TABLE pairs (a INT, b INT)
+
+statement count 2
+INSERT INTO pairs VALUES (1, 10), (2, NULL)
+
+statement count 2
+UPDATE pairs SET a = b, b = a + 1
+
+query ??
+SELECT a, b FROM pairs ORDER BY b
+----
+10 2
+NULL 3
+
+# A row that's changed twice is still one row.
+statement count 1
+UPDATE sales SET price = price * 2 WHERE id = 2
+
+statement count 1
+UPDATE sales SET price = price * 2 WHERE id = 2
+
+query ???
+SELECT count(*), max(price), count(price) FROM sales
+----
+6 11.00 6
+
+statement count 0
+UPDATE sales SET price = 0 WHERE id = 100
+
+# All or nothing: one of the two new prices has too many decimals.
+statement error Column price in table sales takes decimal\(10,2\), not "-0.7750"
+UPDATE sales SET price = price * 1.55 WHERE id = 3 OR id = 5
+
+query ??
+SELECT id, price FROM sales WHERE id = 3 OR id = 5 ORDER BY id
+----
+3 -0.50
+5 1.00
+
+statement error Column id in table sales takes int, not "one"
+UPDATE sales SET id = 'one' WHERE id = 1
+
+statement error Column "id" is there twice
+UPDATE sales SET id = 1, ID = 2
+
+statement error No column "prise" in table sales
+UPDATE sales SET prise = 1
+
+statement error Part of this isn't supported
+UPDATE sales SET price = 1 FROM pairs
+
+statement error can't go here
+UPDATE sales SET price = max(price)

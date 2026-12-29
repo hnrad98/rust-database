@@ -7,6 +7,7 @@ pub mod database;
 pub mod decimal;
 #[cfg(unix)]
 pub mod disk;
+pub mod edit;
 pub mod error;
 pub mod expression;
 pub mod folder;
@@ -22,6 +23,7 @@ pub mod select;
 pub mod series;
 #[cfg(unix)]
 pub mod shell;
+pub mod source;
 pub mod statement;
 pub mod table;
 pub mod texts;

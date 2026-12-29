@@ -22,7 +22,9 @@ impl DB for Folder {
         let statements = statement::read(sql)?;
         match database.run(&statements[0])? {
             Answer::Created(_) => Ok(DBOutput::StatementComplete(0)),
-            Answer::Added { rows, .. } => Ok(DBOutput::StatementComplete(rows as u64)),
+            Answer::Added { rows, .. }
+            | Answer::Deleted { rows, .. }
+            | Answer::Changed { rows, .. } => Ok(DBOutput::StatementComplete(rows as u64)),
             Answer::Rows { outputs, rows } => Ok(DBOutput::Rows {
                 types: vec![DefaultColumnType::Any; outputs.len()],
                 rows: rows.iter().map(|row| print(row)).collect(),

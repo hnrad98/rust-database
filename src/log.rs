@@ -25,6 +25,9 @@ const MARK: &[u8] = b"SAVE";
 pub struct Log {
     file: Box<dyn DiskFile>,
     next_number: u64,
+    size: usize,
+    /// The size when it was last started anew. Everything after that may be out of date.
+    needed: usize,
     failed: bool,
 }
 
@@ -72,6 +75,8 @@ impl Log {
         let log = Log {
             file,
             next_number: changes.len() as u64 + 1,
+            size: HEADER.len() + length,
+            needed: 0,
             failed: false,
         };
         Ok(Opened {
@@ -90,12 +95,20 @@ impl Log {
         // If a step below fails, half a save may be left in the file. Writing more
         // after it would look like damage, so this stays true until the next opening.
         self.failed = true;
-        self.file.append(&to_save(self.next_number, change))?;
+        let save = to_save(self.next_number, change);
+        self.file.append(&save)?;
         self.file.sync()?;
         self.failed = false;
 
         self.next_number += 1;
+        self.size += save.len();
         Ok(())
+    }
+
+    /// Changing the same row again and again makes the log longer, but not the table. So
+    /// this is true when more than half of it may be out of date, and `spare` bytes more.
+    pub fn is_too_long(&self, spare: usize) -> bool {
+        self.size > 2 * self.needed + spare
     }
 
     /// Starts a new log with only these changes. The old one stays until the new one is
@@ -121,6 +134,8 @@ impl Log {
 
         self.file = file;
         self.next_number = changes.len() as u64 + 1;
+        self.size = bytes.len();
+        self.needed = bytes.len();
         Ok(())
     }
 }

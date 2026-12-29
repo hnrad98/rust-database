@@ -1,13 +1,13 @@
 //! Turns a `SELECT` statement into a question that's ready to run.
 
-use sqlparser::ast::{self, Expr, SetExpr, TableFactor};
+use sqlparser::ast::{self, Expr, SetExpr};
 
 use crate::database::Database;
 use crate::error::Error;
 use crate::expression::Expression;
 use crate::group::Grouping;
 use crate::select::{Order, Output, Select};
-use crate::statement::{check_nothing_is_left, list, plain_name};
+use crate::statement::{check_nothing_is_left, list, only_table, plain_name};
 use crate::table::Column;
 use crate::translate::{self, Scope};
 use crate::value::DataType;
@@ -16,12 +16,7 @@ pub fn select(query: &ast::Query, database: &Database) -> Result<Select, Error> 
     let SetExpr::Select(body) = &*query.body else {
         return Err(Error::Unsupported(query.body.to_string()));
     };
-    let [from] = body.from.as_slice() else {
-        return Err(Error::OneTable);
-    };
-    let TableFactor::Table { name, .. } = &from.relation else {
-        return Err(Error::OneTable);
-    };
+    let name = only_table(&body.from)?;
     let mut understood = format!("SELECT {} FROM {name}", list(&body.projection));
 
     let table_name = plain_name(name)?;

@@ -1,4 +1,6 @@
-use crate::column_file::{Block, ColumnFile};
+use std::collections::BTreeSet;
+
+use crate::column_file::ColumnFile;
 use crate::error::Error;
 use crate::value::{DataType, Value};
 
@@ -8,11 +10,36 @@ pub struct Column {
     pub data_type: DataType,
 }
 
-#[derive(Debug)]
+/// A column file, and which of its rows don't count any more.
+#[derive(Debug, Clone)]
+pub struct Stored {
+    pub file: ColumnFile,
+    pub deleted: BTreeSet<usize>,
+}
+
+impl Stored {
+    pub fn new(file: ColumnFile) -> Stored {
+        Stored {
+            file,
+            deleted: BTreeSet::new(),
+        }
+    }
+
+    pub fn row_count(&self) -> usize {
+        self.file.row_count() - self.deleted.len()
+    }
+
+    /// Once more than half of the rows are deleted, it's worth writing the others anew.
+    pub fn is_mostly_deleted(&self) -> bool {
+        self.deleted.len() > self.row_count()
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Table {
     name: String,
     columns: Vec<Column>,
-    files: Vec<ColumnFile>,
+    files: Vec<Stored>,
     /// The newest rows, which are only in the log so far.
     recent_rows: Vec<Vec<Value>>,
 }
@@ -44,15 +71,19 @@ impl Table {
         &self.columns
     }
 
-    pub fn files(&self) -> &[ColumnFile] {
+    pub fn files(&self) -> &[Stored] {
         &self.files
     }
 
-    /// Every block, together with the file it's in.
-    pub fn blocks(&self) -> impl Iterator<Item = (&ColumnFile, &Block)> {
-        self.files
-            .iter()
-            .flat_map(|file| file.blocks.iter().map(move |block| (file, block)))
+    /// The places of the rows that are deleted but still in a file, in order.
+    pub fn deleted(&self) -> Vec<usize> {
+        let mut places = Vec::new();
+        let mut first = 0;
+        for stored in &self.files {
+            places.extend(stored.deleted.iter().map(|row| first + row));
+            first += stored.file.row_count();
+        }
+        places
     }
 
     pub fn recent_rows(&self) -> &[Vec<Value>] {
@@ -60,7 +91,7 @@ impl Table {
     }
 
     pub fn row_count(&self) -> usize {
-        let in_files: usize = self.files.iter().map(ColumnFile::row_count).sum();
+        let in_files: usize = self.files.iter().map(Stored::row_count).sum();
         in_files + self.recent_rows.len()
     }
 
@@ -93,13 +124,39 @@ impl Table {
     }
 
     pub fn push_file(&mut self, file: ColumnFile) {
-        self.files.push(file);
+        self.files.push(Stored::new(file));
+    }
+
+    /// A place says how many rows are before this one, with the deleted ones in the files.
+    /// The places must be in order.
+    pub fn delete_rows(&mut self, places: &[usize]) {
+        let mut places = places.iter().peekable();
+        let mut first = 0;
+        for stored in &mut self.files {
+            let end = first + stored.file.row_count();
+            while let Some(place) = places.next_if(|place| **place < end) {
+                stored.deleted.insert(place - first);
+            }
+            first = end;
+        }
+        // Files never change, but a recent row is really gone.
+        self.recent_rows.retain(|_| {
+            let is_deleted = places.next_if_eq(&&first).is_some();
+            first += 1;
+            !is_deleted
+        });
+    }
+
+    /// The new file must hold the rows of the old one that aren't deleted. If there are
+    /// none, there's no new file.
+    pub fn replace_file(&mut self, number: usize, new: Option<ColumnFile>) {
+        self.files.splice(number..=number, new.map(Stored::new));
     }
 
     /// The file must hold exactly the recent rows.
     pub fn move_rows_to(&mut self, file: ColumnFile) {
         self.recent_rows.clear();
-        self.files.push(file);
+        self.files.push(Stored::new(file));
     }
 
     fn check_count(&self, found: usize) -> Result<(), Error> {
@@ -114,7 +171,14 @@ impl Table {
         })
     }
 
-    pub fn wrong_value(&self, column: &Column, value: &str) -> Error {
+    /// Makes a value fit in a column, such as a 2 that becomes 2.00.
+    pub fn convert(&self, value: Value, position: usize) -> Result<Value, Error> {
+        let column = &self.columns[position];
+        let converted = value.clone().convert(column.data_type);
+        converted.ok_or_else(|| self.wrong_value(column, &value.to_string()))
+    }
+
+    fn wrong_value(&self, column: &Column, value: &str) -> Error {
         Error::WrongValue {
             table: self.name.clone(),
             column: column.name.clone(),

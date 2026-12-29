@@ -69,17 +69,20 @@ npm run preview
 ## What it knows
 
 - `CREATE TABLE`, `INSERT` and `COPY ... FROM` a CSV file
+- `UPDATE` and `DELETE`, with `WHERE`
 - `SELECT` from one table, with `WHERE`, `GROUP BY`, `ORDER BY` and `LIMIT`
 - `count`, `sum`, `avg`, `min`, `max`, and calculating with `+`, `-` and `*`
 - whole numbers, exact decimals, dates, text and `NULL`
 
-There are no joins, no `UPDATE` or `DELETE`, no `HAVING` and no subqueries. If a statement has something in it that the database doesn't know, you get an error and not half an answer.
+There are no joins, no `HAVING`, no subqueries and no transactions over several statements. If a statement has something in it that the database doesn't know, you get an error and not half an answer.
 
 ## How it works
 
 Rows from `INSERT` go into a log first. A statement is confirmed once the log is really on disk, and not earlier. When there are 65,536 rows in it, they move to a column file. `COPY` writes column files directly.
 
 A column file keeps each column by itself, in blocks of 65,536 rows. Numbers are packed into as few bytes as the block needs, and the same text is saved only once per block. For numbers and dates, the smallest and largest value of each block are known. So a question reads only the columns it needs, and skips the blocks where nothing can match.
+
+A column file never changes. If you delete one of its rows, the log notes that the row doesn't count any more, and `UPDATE` deletes the old row and adds the new one in a single save. When more than half of a file is deleted, the next change writes the remaining rows to a new file.
 
 The rest is shared out. Every core takes a block, makes a small answer from it, and takes the next one. In the end the small answers are put together, always in the same order, so the number of cores never changes the result.
 
@@ -108,7 +111,8 @@ DuckDB is faster at the first five, by three to nine times. The last two don't r
 Next to the usual tests of SQL and its answers, `cargo test`
 
 - kills the program 30 times while it's saving, and checks that every confirmed row is there exactly once
-- runs 10,000 simulated power cuts on a pretend disk, which loses or garbles whatever wasn't synced
+- runs 20,000 simulated power cuts on a pretend disk, which loses or garbles whatever wasn't synced, while rows are added, changed and deleted
+- lets the disk fail while the program keeps running, and goes on after that
 - flips single bits in saved files, and checks that each one is reported
 - asks the same questions with 1, 2 and 8 threads, and expects the same answers
 
